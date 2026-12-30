@@ -1,4 +1,4 @@
-/* Dead Zone — board art v0.13.0
+/* Dead Zone — board art v0.17.1
    Draws the map as SVG strings from game state. No rules here, no DOM writes.
    Each cell is 100 units. Decoration is seeded by cell index so it never flickers. */
 (function (g) {
@@ -32,6 +32,7 @@
       '<pattern id="pGrass" width="40" height="40" patternUnits="userSpaceOnUse"><rect width="40" height="40" fill="#34432c"/>' + specks(40, 22, ['#3d4f33', '#2c3a25', '#45583a'], 51, 1.4) + '</pattern>' +
       '<pattern id="pLot" width="64" height="64" patternUnits="userSpaceOnUse"><rect width="64" height="64" fill="#3a3734"/>' + specks(64, 30, ['#45413c', '#312f2c'], 61) + '</pattern>' +
       '<pattern id="pAlley" width="48" height="48" patternUnits="userSpaceOnUse"><rect width="48" height="48" fill="#2b2825"/>' + specks(48, 26, ['#34302c', '#24211f'], 71) + '</pattern>' +
+      '<pattern id="pTact" width="8" height="8" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.6" fill="#7a5a10"/></pattern>' +
       '<pattern id="pStone" width="40" height="40" patternUnits="userSpaceOnUse"><rect width="40" height="40" fill="#5b5550"/><path d="M0 .5H40M0 20.5H40M.5 0V20M20.5 20V40" stroke="#48433f" stroke-width="1.4"/></pattern>' +
       '<pattern id="pMint" width="25" height="25" patternUnits="userSpaceOnUse"><rect width="25" height="25" fill="#56635f"/><path d="M0 .5H25M.5 0V25" stroke="#4a5652" stroke-width="1"/></pattern>' +
       '<radialGradient id="gRed"><stop offset="0" stop-color="#ff3b2a" stop-opacity=".6"/><stop offset="1" stop-color="#ff3b2a" stop-opacity="0"/></radialGradient>' +
@@ -43,11 +44,12 @@
   }
 
   /* ---------- helpers on the map ---------- */
+  const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   function geo(S) {
     const { w, h, cells } = S.map;
     const rc = i => [Math.floor(i / w), i % w];
     const nb = (i, d) => { const [r, c] = rc(i); const R = r + DIRS[d][0], C = c + DIRS[d][1]; return R < 0 || C < 0 || R >= h || C >= w ? -1 : R * w + C; };
-    const isStreet = i => i >= 0 && cells[i].t === 'street' && cells[i].f !== 'hall';
+    const isStreet = i => i >= 0 && cells[i].t === 'street' && cells[i].f !== 'hall' && cells[i].f !== 'platform';
     const sameB = (a, b) => b >= 0 && cells[a].t === 'room' && cells[b].t === 'room' && cells[a].b === cells[b].b;
     return { w, h, cells, rc, nb, isStreet, sameB };
   }
@@ -123,7 +125,7 @@
   };
   const FLOOR = { diner: 'pChecker', pharmacy: 'pLino', laundromat: 'pTile', house: 'pPlank', autoshop: 'pConc', garage: 'pConc', warehouse: 'pConc', office: 'pCarpet',
     police: 'pTile', school: 'pPlank', church: 'pStone', hospital: 'pMint', bar: 'pPlank', grocery: 'pLino', safehouse: 'pPlank' };
-  const TERRAIN_FILL = { park: 'pGrass', lot: 'pLot', alley: 'pAlley', hall: 'pLino' };
+  const TERRAIN_FILL = { park: 'pGrass', lot: 'pLot', alley: 'pAlley', hall: 'pLino', platform: 'pStone' };
   const lootTag = kind => { const L = g.DZ_CONTENT && g.DZ_CONTENT.loot; return L ? (L[kind] || L.house).tag : ''; };
   const TAGCOL = { Guns: '#6f8cff', Meds: '#e0607e', Tools: '#e8b13a', Fire: '#e8742c', Lures: '#7fcf8e', Mixed: '#c9bfae', Junk: '#8d8476', Safe: '#7fcf8e' };
 
@@ -136,6 +138,7 @@
       const [r, c] = rc(i), x = c * U, y = r * U;
       let fill = 'url(#' + (TERRAIN_FILL[cell.f] || 'pAsph') + ')';
       if (cell.t === 'room') { const b = bs[cell.b]; fill = b.opened ? 'url(#' + (FLOOR[b.kind] || 'pPlank') + ')' : 'url(#pGravel)'; }
+      if (cell.t === 'rail') fill = 'url(#pGravel)';
       o += '<rect x="' + x + '" y="' + y + '" width="' + U + '" height="' + U + '" fill="' + fill + '"/>';
     });
     // streets: sidewalks along buildings, decoration
@@ -151,6 +154,17 @@
             '<circle cx="' + f(tx - tr * 0.3) + '" cy="' + f(ty - tr * 0.3) + '" r="' + f(tr * 0.45) + '" fill="#3f6339"/>';
         }
         if (hsh(i, 97) < 0.3) o += '<rect x="' + f(x + 30) + '" y="' + f(y + 78) + '" width="40" height="8" rx="2" fill="#6b4a30" stroke="#2a1a0c" stroke-width="1.5"/>';
+        return;
+      }
+      if (cell.f === 'platform') {
+        // platform: yellow tactile strip along the track edge, the odd bench
+        for (const d of 'NESW') {
+          const n = nb(i, d);
+          if (n < 0 || cells[n].t !== 'rail') continue;
+          const R = { N: [x, y, U, 12], S: [x, y + U - 12, U, 12], W: [x, y, 12, U], E: [x + U - 12, y, 12, U] }[d];
+          o += '<rect x="' + R[0] + '" y="' + R[1] + '" width="' + R[2] + '" height="' + R[3] + '" fill="#d9b23a"/><rect x="' + R[0] + '" y="' + R[1] + '" width="' + R[2] + '" height="' + R[3] + '" fill="url(#pTact)" opacity=".5"/>';
+        }
+        if (hsh(i, 60) < 0.35) { const rn = 'NESW'.split('').map(d => nb(i, d)).find(n => n >= 0 && cells[n].t === 'rail'), vert = rn != null && tkDir(S, rn) === 'v'; o += vert ? '<rect x="' + (x + 40) + '" y="' + (y + 24) + '" width="14" height="52" rx="3" fill="#4a5560" stroke="#1d242a" stroke-width="2"/>' : '<rect x="' + (x + 24) + '" y="' + (y + 44) + '" width="52" height="14" rx="3" fill="#4a5560" stroke="#1d242a" stroke-width="2"/>'; }
         return;
       }
       if (cell.f === 'hall') {
@@ -230,6 +244,14 @@
           o += '<line x1="' + (x + U - 3) + '" y1="' + y + '" x2="' + (x + U - 3) + '" y2="' + (y + U) + '" stroke="#c9a43a" stroke-opacity=".7" stroke-width="3" stroke-dasharray="20 14"/><line x1="' + (x + U + 3) + '" y1="' + y + '" x2="' + (x + U + 3) + '" y2="' + (y + U) + '" stroke="#c9a43a" stroke-opacity=".7" stroke-width="3" stroke-dasharray="20 14"/>';
       }
     });
+    // track: sleepers and two rails
+    cells.forEach((cell, i) => {
+      if (cell.t !== 'rail') return;
+      const [r, c] = rc(i), x = c * U, y = r * U, v = tkDir(S, i) === 'v';
+      for (let k = 0; k < 5; k++) o += v ? '<rect x="' + (x + 14) + '" y="' + (y + 6 + k * 20) + '" width="72" height="9" fill="#4a3826" stroke="#20160c" stroke-width="1.5"/>' : '<rect x="' + (x + 6 + k * 20) + '" y="' + (y + 14) + '" width="9" height="72" fill="#4a3826" stroke="#20160c" stroke-width="1.5"/>';
+      o += v ? '<rect x="' + (x + 30) + '" y="' + y + '" width="6" height="' + U + '" fill="#9aa3ab"/><rect x="' + (x + 64) + '" y="' + y + '" width="6" height="' + U + '" fill="#9aa3ab"/>'
+        : '<rect x="' + x + '" y="' + (y + 30) + '" width="' + U + '" height="6" fill="#9aa3ab"/><rect x="' + x + '" y="' + (y + 64) + '" width="' + U + '" height="6" fill="#9aa3ab"/>';
+    });
     // rooms: roofs or furnished interiors
     cells.forEach((cell, i) => {
       if (cell.t !== 'room') return;
@@ -273,21 +295,114 @@
       const [r, c] = rc(i), x = c * U, y = r * U;
       o += '<rect x="' + x + '" y="' + y + '" width="' + U + '" height="' + U + '" fill="#000" opacity=".28"/>' + emptied(x + U - 34, y + U - 30);
     });
-    // building names
+    return o;
+  }
+
+  /* ---------- the train ---------- */
+  // Several tracks: each has its own cars and doors. Old states with one track keep the map-wide fields.
+  const tracksOf = S => (S.map.tracks && S.map.tracks.length ? S.map.tracks : S.map.cars && S.map.cars.length ? [{ cars: S.map.cars, doors: S.map.trainDoors || {}, dir: S.map.railDir }] : []);
+  const tkOf = (S, c) => (S.map.cells[c] && S.map.cells[c].tk != null ? S.map.cells[c].tk : 0);
+  const tkDir = (S, c) => { const t = tracksOf(S)[tkOf(S, c)]; return t ? t.dir : S.map.railDir; };
+  // Is the train for this rail zone's track out of the station?
+  const trainAway = (S, c) => {
+    if (S.map.cells[c].t !== 'rail') return false;
+    const tk = tkOf(S, c);
+    if (S.trains) { const t = S.trains.find(x => x.track === tk); return !t || !t.here; }
+    if (S.train) return !S.train.here;
+    return S.noTrainTracks ? S.noTrainTracks.includes(tk) : !!S.noTrain;
+  };
+  function trainCars(S, tk) {
+    const { rc } = geo(S), T = tracksOf(S)[tk] || { cars: [], doors: {} }, v = T.dir === 'v', doors = T.doors || {};
+    let o = '';
+    T.cars.forEach((car, k) => {
+      const a = rc(car[0]), b = rc(car[car.length - 1]);
+      const x = a[1] * U, y = a[0] * U, L = car.length * U;
+      const X = v ? x + 10 : x + 5, Y = v ? y + 5 : y + 10, Wd = v ? U - 20 : L - 10, Ht = v ? L - 10 : U - 20;
+      o += '<rect x="' + (X + 4) + '" y="' + (Y + 5) + '" width="' + Wd + '" height="' + Ht + '" rx="12" fill="#000" opacity=".35"/>' +
+        '<rect x="' + X + '" y="' + Y + '" width="' + Wd + '" height="' + Ht + '" rx="12" fill="#8c98a2" stroke="#1d242a" stroke-width="3"/>' +
+        (v ? '<rect x="' + (X + 22) + '" y="' + (Y + 8) + '" width="' + (Wd - 44) + '" height="' + (Ht - 16) + '" rx="6" fill="#a9b4bc"/><rect x="' + (X + 4) + '" y="' + Y + '" width="6" height="' + Ht + '" fill="#c0392b"/><rect x="' + (X + Wd - 10) + '" y="' + Y + '" width="6" height="' + Ht + '" fill="#c0392b"/>'
+          : '<rect x="' + (X + 8) + '" y="' + (Y + 22) + '" width="' + (Wd - 16) + '" height="' + (Ht - 44) + '" rx="6" fill="#a9b4bc"/><rect x="' + X + '" y="' + (Y + 4) + '" width="' + Wd + '" height="6" fill="#c0392b"/><rect x="' + X + '" y="' + (Y + Ht - 10) + '" width="' + Wd + '" height="6" fill="#c0392b"/>');
+      car.forEach(i => {
+        const [r, c] = rc(i), cx = c * U, cy = r * U;
+        if (doors[i]) {
+          // open doors on both sides
+          o += v ? '<rect x="' + (cx + 4) + '" y="' + (cy + 30) + '" width="14" height="40" fill="#14110e" stroke="#e8b13a" stroke-width="3"/><rect x="' + (cx + U - 18) + '" y="' + (cy + 30) + '" width="14" height="40" fill="#14110e" stroke="#e8b13a" stroke-width="3"/>'
+            : '<rect x="' + (cx + 30) + '" y="' + (cy + 4) + '" width="40" height="14" fill="#14110e" stroke="#e8b13a" stroke-width="3"/><rect x="' + (cx + 30) + '" y="' + (cy + U - 18) + '" width="40" height="14" fill="#14110e" stroke="#e8b13a" stroke-width="3"/>';
+        } else {
+          o += v ? '<rect x="' + (cx + 26) + '" y="' + (cy + 20) + '" width="48" height="22" rx="3" fill="#2b3a44"/><rect x="' + (cx + 26) + '" y="' + (cy + 58) + '" width="48" height="22" rx="3" fill="#2b3a44"/>'
+            : '<rect x="' + (cx + 20) + '" y="' + (cy + 26) + '" width="22" height="48" rx="3" fill="#2b3a44"/><rect x="' + (cx + 58) + '" y="' + (cy + 26) + '" width="22" height="48" rx="3" fill="#2b3a44"/>';
+        }
+      });
+      if (k < T.cars.length - 1) o += v ? '<rect x="' + (x + 38) + '" y="' + (y + L - 8) + '" width="24" height="16" fill="#3b444b"/>' : '<rect x="' + (x + L - 8) + '" y="' + (y + 38) + '" width="16" height="24" fill="#3b444b"/>';
+    });
+    return o;
+  }
+
+  /* ---------- building names ----------
+     Each name goes in the biggest clear rectangle inside its building (so it never crosses into a
+     neighbour or under a wall), sized to fit, on one or two lines, turned upright when that fits better.
+     Drawn above the walls. */
+  const CW = 0.6; // average width of a capital, in em, plus letter spacing below
+  function fitName(name, span, perp, spacing) {
+    const words = name.split(' ');
+    const lines1 = [name];
+    let best = { lines: lines1, fs: Math.min(34, span / (name.length * CW + name.length * spacing / 20)) };
+    if (words.length > 1) {
+      // best two-line split
+      let bestSplit = null;
+      for (let k = 1; k < words.length; k++) {
+        const l = [words.slice(0, k).join(' '), words.slice(k).join(' ')], m = Math.max(l[0].length, l[1].length);
+        if (!bestSplit || m < bestSplit.m) bestSplit = { l, m };
+      }
+      const fs2 = Math.min(30, span / (bestSplit.m * CW + bestSplit.m * spacing / 20));
+      if (fs2 > best.fs * 1.25) best = { lines: bestSplit.l, fs: fs2 };
+    }
+    // keep room across for the lines plus the loot tag
+    best.fs = Math.min(best.fs, (perp - 24) / (best.lines.length * 1.05 + 0.5));
+    return best;
+  }
+  function names(S) {
+    const { rc } = geo(S), bs = S.map.buildings;
+    const marked = new Set();
+    (S.crates || []).forEach(c => { if (!c.taken) marked.add(c.cell); });
+    (S.objs || []).forEach(x => { if (!x.done) marked.add(x.cell); });
+    if (S.exit >= 0) marked.add(S.exit);
+    let o = '';
     for (const id in bs) {
-      const b = bs[id], rcs = b.zones.map(rc);
-      const r0 = Math.min(...rcs.map(v => v[0])), r1 = Math.max(...rcs.map(v => v[0])), c0 = Math.min(...rcs.map(v => v[1])), c1 = Math.max(...rcs.map(v => v[1]));
-      const name = (b.name || '').toUpperCase();
+      const b = bs[id], zs = new Set(b.zones), pts = b.zones.map(rc), W = S.map.w;
+      const R0 = Math.min(...pts.map(p => p[0])), R1 = Math.max(...pts.map(p => p[0])), C0 = Math.min(...pts.map(p => p[1])), C1 = Math.max(...pts.map(p => p[1]));
+      const name = (b.name || '').toUpperCase(), tag = lootTag(b.kind).toUpperCase(), tc = TAGCOL[lootTag(b.kind)] || '#c9bfae';
+      // score each clear rectangle by how big the name can be drawn in it; rectangles with a crate,
+      // objective or the EXIT in them count for less, so the name moves out of the marker's way
+      let rect = null;
+      for (let r0 = R0; r0 <= R1; r0++) for (let c0 = C0; c0 <= C1; c0++) for (let r1 = r0; r1 <= R1; r1++) for (let c1 = c0; c1 <= C1; c1++) {
+        let okR = true, mk = 0;
+        for (let r = r0; r <= r1 && okR; r++) for (let c = c0; c <= c1; c++) { const i = r * W + c; if (!zs.has(i)) { okR = false; break; } if (marked.has(i)) mk++; }
+        if (!okR) continue;
+        const rw = (c1 - c0 + 1) * U, rh = (r1 - r0 + 1) * U;
+        const fs = Math.max(fitName(name, rw - 28, rh, 1.5).fs, fitName(name, rh - 28, rw, 1.5).fs * 0.87);
+        const sc = Math.min(fs, 30) * (mk ? 0.55 : 1) + (rw * rh) / 1e5;
+        if (!rect || sc > rect.sc) rect = { r0, c0, r1, c1, sc };
+      }
+      if (!rect) continue;
+      const Wd = (rect.c1 - rect.c0 + 1) * U, Ht = (rect.r1 - rect.r0 + 1) * U;
       if (!b.opened) {
-        const W = (c1 - c0 + 1) * U, H = (r1 - r0 + 1) * U, vert = H > W * 1.2;
-        const cx = c0 * U + W / 2, cy = r0 * U + H / 2, span = (vert ? H : W) - 24;
-        const fs = Math.max(13, Math.min(34, span / (name.length * 0.7)));
-        o += '<g transform="translate(' + cx + ' ' + cy + ')' + (vert ? ' rotate(-90)' : '') + '" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="#14110e" stroke-linejoin="round">' +
-          '<text y="' + f(fs * 0.25) + '" font-size="' + f(fs) + '" fill="#efe3cb" stroke-width="5" letter-spacing="1.5">' + name + '</text>' +
-          '<text y="' + f(fs * 0.25 + 17) + '" font-size="13" stroke-width="4" letter-spacing="2" fill="' + (TAGCOL[lootTag(b.kind)] || '#c9bfae') + '">' + lootTag(b.kind).toUpperCase() + '</text></g>';
+        const hz = fitName(name, Wd - 28, Ht, 1.5), vt = fitName(name, Ht - 28, Wd, 1.5);
+        const vert = vt.fs > hz.fs * 1.15, F = vert ? vt : hz, fs = Math.max(11, F.fs);
+        const cx = rect.c0 * U + Wd / 2, cy = rect.r0 * U + Ht / 2, lh = fs * 1.05, top = -((F.lines.length - 1) * lh) / 2 - 7;
+        o += '<g transform="translate(' + f(cx) + ' ' + f(cy) + ')' + (vert ? ' rotate(-90)' : '') + '" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="#14110e" stroke-linejoin="round">' +
+          F.lines.map((l, k) => '<text y="' + f(top + k * lh + fs * 0.35) + '" font-size="' + f(fs) + '" fill="#efe3cb" stroke-width="5" letter-spacing="1.5">' + esc(l) + '</text>').join('') +
+          '<text y="' + f(top + (F.lines.length - 1) * lh + fs * 0.35 + 17) + '" font-size="13" stroke-width="4" letter-spacing="2" fill="' + tc + '">' + tag + '</text></g>';
       } else {
-        const tag = lootTag(b.kind).toUpperCase(), tw = (name.length + tag.length + 3) * 7.2 + 12;
-        o += '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c0 * U + 4) + '" y="' + (r0 * U + 4) + '" width="' + f(tw) + '" height="17" rx="3" fill="#120e0c" opacity=".75"/><text x="' + (c0 * U + 10) + '" y="' + (r0 * U + 17) + '" font-size="13" fill="#e9dcc3">' + name + '<tspan fill="' + (TAGCOL[lootTag(b.kind)] || '#c9bfae') + '"> \u00b7 ' + tag + '</tspan></text></g>';
+        // a small chip in the top-left zone of the clear rectangle; drop the tag, then shrink, to stay inside
+        const room = Wd - 12;
+        let txt = name, withTag = true, fs = 13;
+        const width = (t, n) => (t.length * 0.6 * n) + 12;
+        if (width(name + ' \u00b7 ' + tag, fs) > room) withTag = false;
+        while (!withTag && width(txt, fs) > room && fs > 10) fs -= 1;
+        while (width(txt, fs) > room && txt.length > 4) txt = txt.slice(0, -2) + '\u2026';
+        const tw = width(withTag ? name + ' \u00b7 ' + tag : txt, fs), x = rect.c0 * U + 6, y = rect.r0 * U + 6;
+        o += '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + x + '" y="' + y + '" width="' + f(tw) + '" height="' + (fs + 5) + '" rx="3" fill="#120e0c" opacity=".78"/><text x="' + (x + 6) + '" y="' + f(y + fs + 0.5) + '" font-size="' + fs + '" fill="#e9dcc3">' + esc(txt) + (withTag ? '<tspan fill="' + tc + '"> \u00b7 ' + tag + '</tspan>' : '') + '</text></g>';
       }
     }
     return o;
@@ -309,6 +424,7 @@
       for (const d of ['E', 'S']) {
         const b = nb(a, d);
         if (b < 0) continue;
+        if (S.map.cells[a].t === 'rail' || S.map.cells[b].t === 'rail') continue; // the track and train draw their own edges
         const e = DZ.edge(S, a, b);
         if (e === 'open') continue;
         const vert = d === 'E';
@@ -340,7 +456,26 @@
         }
       }
     }
-    return o;
+    return o + names(S);
+  }
+
+  // Spawn point in a corridor: wakes once, when a door into that corridor first opens.
+  function spawnPt(x, y, act) {
+    return '<g><circle cx="' + (x + 50) + '" cy="' + (y + 46) + '" r="26" fill="#d6392a" fill-opacity=".14" stroke="#ff5a44" stroke-width="3" stroke-dasharray="7 6"/>' +
+      '<path d="M' + (x + 41) + ' ' + (y + 58) + 'v-22h18v22" fill="none" stroke="#ff8d7a" stroke-width="3" stroke-linejoin="round"/><circle cx="' + (x + 55) + '" cy="' + (y + 48) + '" r="2" fill="#ff8d7a"/>' +
+      '<rect x="' + (x + 24) + '" y="' + (y + 78) + '" width="52" height="14" rx="3" fill="#120e0c" opacity=".85"/><text x="' + (x + 50) + '" y="' + (y + 89) + '" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#ff8d7a" letter-spacing="1">' + (act ? 'AMBUSH' : 'SPAWN') + '</text></g>';
+  }
+  // Barricade: planks and a wrecked car door across the zone, HP pips under it. On the track: a heap of sleepers across the rails.
+  function barricade(x, y, hp, onRail, vert) {
+    const pips = '<g>' + [0, 1, 2, 3].map(k => '<rect x="' + (x + 28 + k * 12) + '" y="' + (y + 82) + '" width="9" height="7" rx="1.5" fill="' + (k < hp ? '#e8742c' : '#3a2f27') + '" stroke="#14110e" stroke-width="1.2"/>').join('') + '</g>';
+    const planks = '<g transform="translate(' + (x + 50) + ' ' + (y + 46) + ')' + (onRail && vert ? ' rotate(90)' : '') + '">' +
+      '<rect x="-40" y="-20" width="80" height="13" rx="2" fill="#8a5a2b" stroke="#2a170a" stroke-width="2.5" transform="rotate(-14)"/>' +
+      '<rect x="-42" y="-6" width="84" height="13" rx="2" fill="#9a6a35" stroke="#2a170a" stroke-width="2.5" transform="rotate(10)"/>' +
+      '<rect x="-38" y="8" width="76" height="13" rx="2" fill="#7b4f24" stroke="#2a170a" stroke-width="2.5" transform="rotate(-6)"/>' +
+      '<circle cx="-24" cy="-10" r="2.4" fill="#c9bfae"/><circle cx="20" cy="4" r="2.4" fill="#c9bfae"/><circle cx="-8" cy="15" r="2.4" fill="#c9bfae"/>' +
+      (onRail ? '' : '<rect x="-30" y="-36" width="22" height="16" rx="2" fill="#5d6670" stroke="#1b2026" stroke-width="2" transform="rotate(-20)"/>') + '</g>';
+    return '<g><rect x="' + (x + 4) + '" y="' + (y + 4) + '" width="' + (U - 8) + '" height="' + (U - 8) + '" rx="6" fill="#e8742c" opacity=".14"/>' + planks +
+      (onRail ? '<rect x="' + (x + 16) + '" y="' + (y + 4) + '" width="68" height="14" rx="3" fill="#120e0c" opacity=".85"/><text x="' + (x + 50) + '" y="' + (y + 15) + '" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#ff9a5a" letter-spacing="1">TRACK BLOCKED</text>' : pips) + '</g>';
   }
 
   function lock(x, y) {
@@ -390,13 +525,19 @@
   function marks(S) {
     const { rc } = geo(S);
     let o = '';
-    S.breaches.forEach(b => { const [r, c] = rc(b.cell); o += breach(b.cell, c * U, r * U, b.active); });
+    const railAway = c => !S.editor && trainAway(S, c);
+    const rg = (cell, svg) => (S.map.cells[cell].t === 'rail' ? '<g class="onrail tk' + tkOf(S, cell) + '">' + svg + '</g>' : svg);
+    S.breaches.forEach(b => { if (railAway(b.cell)) return; const [r, c] = rc(b.cell); o += rg(b.cell, breach(b.cell, c * U, r * U, b.active)); });
+    // Spawn points are a surprise: only the editor shows them.
+    if (S.editor) (S.spawns || []).forEach(p => { if (p.used) return; const [r, c] = rc(p.cell); o += spawnPt(c * U, r * U, p.act); });
+    (S.barricades || []).forEach(b => { const [r, c] = rc(b.cell); o += barricade(c * U, r * U, b.hp, S.map.cells[b.cell].t === 'rail', S.map.cells[b.cell].t === 'rail' ? tkDir(S, b.cell) === 'v' : S.map.railDir === 'v'); });
     if (S.exit >= 0) o += exit(S, S.exit);
-    S.crates.forEach(cr => { if (!cr.taken) { const [r, c] = rc(cr.cell); o += crate(c * U + 64, r * U + 6) + '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c * U + 56) + '" y="' + (r * U + 39) + '" width="46" height="15" rx="3" fill="#e8b13a"/><text x="' + (c * U + 79) + '" y="' + (r * U + 50.5) + '" text-anchor="middle" font-size="11" fill="#2a1d06" letter-spacing="1">CRATE</text></g>'; } });
+    const away = railAway; // rode off with the train
+    S.crates.forEach(cr => { if (!cr.taken && !away(cr.cell)) { const [r, c] = rc(cr.cell); o += rg(cr.cell, crate(c * U + 64, r * U + 6) + '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c * U + 56) + '" y="' + (r * U + 39) + '" width="46" height="15" rx="3" fill="#e8b13a"/><text x="' + (c * U + 79) + '" y="' + (r * U + 50.5) + '" text-anchor="middle" font-size="11" fill="#2a1d06" letter-spacing="1">CRATE</text></g>'); } });
     (S.objs || []).forEach(ob => {
-      if (ob.done) return;
+      if (ob.done || away(ob.cell)) return;
       const [r, c] = rc(ob.cell), st = OBJ_STYLE[ob.type] || OBJ_STYLE.stash, lab = st[2], wd = lab.length * 7 + 10;
-      o += objIcon(ob.type, c * U + 64, r * U + 6) + '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c * U + 96 - wd) + '" y="' + (r * U + 39) + '" width="' + wd + '" height="15" rx="3" fill="' + st[0] + '"/><text x="' + (c * U + 96 - wd / 2) + '" y="' + (r * U + 50.5) + '" text-anchor="middle" font-size="11" fill="' + st[1] + '" letter-spacing="1">' + lab + '</text></g>';
+      o += rg(ob.cell, objIcon(ob.type, c * U + 64, r * U + 6) + '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c * U + 96 - wd) + '" y="' + (r * U + 39) + '" width="' + wd + '" height="15" rx="3" fill="' + st[0] + '"/><text x="' + (c * U + 96 - wd / 2) + '" y="' + (r * U + 50.5) + '" text-anchor="middle" font-size="11" fill="' + st[1] + '" letter-spacing="1">' + lab + '</text></g>');
     });
     const bodies = S.bodies || S.scav.filter(x => x.dead).map(x => ({ sid: x.id, name: x.name, cell: x.cell, items: [] }));
     bodies.forEach(b => { const [r, c] = rc(b.cell); o += body(b, (S.scav.find(x => x.id === b.sid) || {}).color || '#888', c * U + 70, r * U + 70); });
@@ -458,6 +599,10 @@
       case 'key': return wrap('<rect width="100" height="100" fill="#2b2420"/>' + objIcon('key', 35, 30).replace('translate(', 'translate(') );
       case 'stash': return wrap('<rect width="100" height="100" fill="#2b2420"/>' + objIcon('stash', 35, 32));
       case 'survivor': return wrap('<rect width="100" height="100" fill="#2b2420"/>' + objIcon('survivor', 35, 38));
+      case 'spawn': return wrap('<rect width="100" height="100" fill="url(#pLino)"/>' + spawnPt(0, 0));
+      case 'barricade': return wrap('<rect width="100" height="100" fill="url(#pAsph)"/>' + barricade(0, 0, 4, false, false));
+      case 'rail': return wrap('<rect width="100" height="100" fill="url(#pGravel)"/>' + [0, 1, 2, 3, 4].map(k => '<rect x="' + (6 + k * 20) + '" y="14" width="9" height="72" fill="#4a3826"/>').join('') + '<rect y="30" width="100" height="6" fill="#9aa3ab"/><rect y="64" width="100" height="6" fill="#9aa3ab"/>');
+      case 'train': return wrap('<rect width="100" height="100" fill="#2b2420"/><rect x="5" y="14" width="90" height="72" rx="12" fill="#8c98a2" stroke="#1d242a" stroke-width="3"/><rect x="5" y="18" width="90" height="6" fill="#c0392b"/><rect x="30" y="16" width="40" height="14" fill="#14110e" stroke="#e8b13a" stroke-width="3"/><rect x="30" y="70" width="40" height="14" fill="#14110e" stroke="#e8b13a" stroke-width="3"/>');
       case 'locked': return wrap('<rect width="100" height="100" fill="#2b2420"/><rect x="0" y="45" width="22" height="10" fill="#1a1411"/><rect x="78" y="45" width="22" height="10" fill="#1a1411"/><rect x="20" y="44" width="60" height="12" fill="#5d6670" stroke="#1b2026" stroke-width="2"/>' + lock(50, 50));
       case 'door': return wrap('<rect width="100" height="100" fill="#2b2420"/><rect x="0" y="45" width="22" height="10" fill="#1a1411"/><rect x="78" y="45" width="22" height="10" fill="#1a1411"/><rect x="20" y="45" width="60" height="10" fill="#9a5c2b" stroke="#2e170a" stroke-width="2"/><circle cx="68" cy="50" r="3" fill="#e2c37a"/>');
       case 'doorOpen': return wrap('<rect width="100" height="100" fill="#2b2420"/><rect x="0" y="45" width="22" height="10" fill="#1a1411"/><rect x="78" y="45" width="22" height="10" fill="#1a1411"/><path d="M22 95A55 55 0 0 0 78 50" fill="none" stroke="#c0702f" stroke-opacity=".6" stroke-width="3" stroke-dasharray="5 5"/><rect x="18" y="45" width="8" height="52" fill="#9a5c2b" stroke="#2e170a" stroke-width="2"/>');
@@ -471,5 +616,14 @@
     return '';
   }
 
-  g.DZ_ART = { U, defs, ground, walls, marks, light, portrait, keyItem };
+  // The trains on their own layer, so the page can slide each one in and out. tk: just that track's train
+  // (undefined: every train that's in). force: draw it even if it's away (pulling out).
+  function train(S, force, tk) {
+    const T = tracksOf(S);
+    if (!T.length) return '';
+    const draw = k => (force || !trainAway(S, T[k].cars[0] && T[k].cars[0][0] != null ? T[k].cars[0][0] : 0) ? trainCars(S, k) : '');
+    if (tk != null) return T[tk] ? draw(tk) : '';
+    return T.map((t, k) => draw(k)).join('');
+  }
+  g.DZ_ART = { U, defs, ground, walls, marks, light, portrait, keyItem, train };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

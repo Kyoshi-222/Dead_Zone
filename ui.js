@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.13.0
+/* Dead Zone — UI v0.17.1
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -17,7 +17,7 @@
 
   /* ---------- persistence ---------- */
   function save() { if (ui.preview) return; try { localStorage.setItem('deadzone.save', JSON.stringify(S)); } catch (e) {} }
-  function loadSave() { try { const t = localStorage.getItem('deadzone.save'); const s = t && JSON.parse(t); return s && s.v === 1 && s.phase !== 'won' && s.phase !== 'lost' ? s : null; } catch (e) { return null; } }
+  function loadSave() { try { const t = localStorage.getItem('deadzone.save'); const s = t && JSON.parse(t); return s && s.v === 1 && s.phase !== 'won' && s.phase !== 'lost' ? D.migrate(s) : null; } catch (e) { return null; } }
   window.claude?.hot?.snapshot?.(() => ({ s: ui.preview ? null : S, undo: undo.slice(-15), cfg: ui.cfg, ed: window.DZ_EDITOR && DZ_EDITOR.snapshot(), draft: ui.draftOp || null }));
 
   /* ---------- ops: built-in, saved in the editor, or a playtest draft ---------- */
@@ -151,12 +151,13 @@
     const A = DZ_ART, U = A.U, { w, h } = S.map, map = $('map');
     if (map.dataset.wh !== w + 'x' + h) {
       map.setAttribute('viewBox', '0 0 ' + w * U + ' ' + h * U);
-      map.innerHTML = '<g id="gGround"></g><g id="gWalls"></g><g id="gLight"></g><g id="gMarks"></g><g id="gHl"></g><g id="gFx"></g>';
+      map.innerHTML = '<g id="gGround"></g><g id="gTrain"></g><g id="gWalls"></g><g id="gLight"></g><g id="gMarks"></g><g id="gHl"></g><g id="gFx"></g>';
       map.dataset.wh = w + 'x' + h; groundKey = null;
     }
     sizeBoard();
-    const key = JSON.stringify([S.opId, Object.values(S.map.buildings).map(b => b.opened), Object.values(S.map.doors).map(d => d.open)]);
+    const key = JSON.stringify([S.opId, Object.values(S.map.buildings).map(b => [b.opened, b.locked]), Object.values(S.map.doors).map(d => d.open), S.map.cells.map(c => c.looted ? 1 : 0).join(''), (S.trains || []).map(t => t.here), (S.crates || []).map(c => c.taken), (S.objs || []).map(o => o.done)]);
     if (key !== groundKey) { $('gGround').innerHTML = A.ground(S); $('gWalls').innerHTML = A.walls(S); groundKey = key; }
+    renderTrain();
     $('gLight').innerHTML = A.light(S);
     $('gMarks').innerHTML = A.marks(S);
 
@@ -195,12 +196,14 @@
   /* Aim preview text from DZ.shotPreview */
   function previewShort(P) {
     if (P.lure) return 'Lure here';
+    if (P.barricade) return 'Burn barricade';
     if (P.fire) return 'Burns all ' + P.order.length;
     if (P.friends.length) return 'Friendly fire risk!';
     return P.total + ' hit' + (P.total > 1 ? 's' : '') + ' to clear';
   }
   function previewLong(P) {
     const H = C.hollows;
+    if (P.barricade) return 'The Molotov sets the barricade alight and it collapses. The way is open.';
     if (P.lure) return 'It rings here until the round ends. Hollow that can\u2019t see a scavenger head for the loudest zone.';
     if (P.fire) return 'Fire burns everything here: ' + P.order.map(o => H[o.type].name).join(', ') + '.';
     const parts = P.order.map(o => H[o.type].name + (o.max > 1 ? ' (' + o.hp + ' HP, ' + o.hits + ' hit' + (o.hits > 1 ? 's' : '') + ')' : ''));
@@ -237,6 +240,47 @@
     return out;
   }
 
+  /* The train slides in from its entry edge and out through its exit edge (back the way it came on a
+     track that only reaches one edge). A new or loaded game just shows it where it is. */
+  let trainKey = null, trainShown = [];
+  function renderTrain() {
+    const g = $('gTrain'), T = (S.map.tracks && S.map.tracks.length) ? S.map.tracks : [], key = S.opId + ':' + S.seed + ':' + S.map.w + ':' + T.length;
+    if (!T.length) { g.innerHTML = ''; trainKey = key; return; }
+    const hereOf = k => { const t = trainOf(k); return !!(t && t.here); };
+    // one <g> per track, so each train animates on its own
+    if (key !== trainKey || ui.preview || g.children.length !== T.length) {
+      trainKey = key;
+      g.getAnimations && g.querySelectorAll('g.trk').forEach(x => x.getAnimations().forEach(a => a.cancel()));
+      g.innerHTML = T.map((t, k) => '<g class="trk">' + DZ_ART.train(S, false, k) + '</g>').join('');
+      trainShown = T.map((t, k) => hereOf(k));
+      return;
+    }
+    const U = DZ_ART.U, E = { N: 'north', S: 'south', E: 'east', W: 'west' };
+    T.forEach((tk, k) => {
+      const here = hereOf(k), el = g.children[k], tr = trainOf(k);
+      if (here === trainShown[k]) return;
+      trainShown[k] = here;
+      const len = (tk.dir === 'h' ? S.map.w : S.map.h) * U + U, off = { W: [-len, 0], E: [len, 0], N: [0, -len], S: [0, len] };
+      const who = multiT() ? 'A train on the ' + lineName(k) : 'A train';
+      if (!el.animate) { el.innerHTML = here ? DZ_ART.train(S, false, k) : ''; return; }
+      el.getAnimations().forEach(a => a.cancel());
+      if (here) {
+        const [x, y] = off[tr.from] || [0, 0];
+        el.innerHTML = DZ_ART.train(S, true, k);
+        el.animate([{ transform: 'translate(' + x + 'px,' + y + 'px)' }, { transform: 'translate(0px,0px)' }], { duration: 2200, easing: 'cubic-bezier(.12,.75,.3,1)' });
+        // the Hollow aboard appear once it has stopped
+        $('board').classList.add('train-in-' + k); setTimeout(() => $('board').classList.remove('train-in-' + k), 2100);
+        toast(who + ' is pulling in from the ' + E[tr.from] + '.');
+      } else {
+        const [x, y] = off[tr.to] || [0, 0];
+        if (!el.innerHTML) el.innerHTML = DZ_ART.train(S, true, k);
+        const an = el.animate([{ transform: 'translate(0px,0px)' }, { transform: 'translate(' + x + 'px,' + y + 'px)' }], { duration: 2000, easing: 'cubic-bezier(.55,0,.85,.35)', fill: 'forwards' });
+        an.onfinish = () => { if (!hereOf(k)) { el.innerHTML = ''; an.cancel(); } };
+        toast(multiT() ? 'The ' + lineName(k) + ' train is pulling out.' : 'The train is pulling out.');
+      }
+    });
+  }
+
   function renderTokens() {
     const { w, h } = S.map, cw = 100 / w, ch = 100 / h;
     const want = new Map(), byCell = {};
@@ -255,7 +299,7 @@
       });
       const L = tokenLayout(ss, groups);
       ss.forEach((x, i) => { const p = L.s[i]; want.set('s' + x.id, { kind: 'sc', x, l: (c + p.x) * cw, t: (r + p.y) * ch, s: p.s }); });
-      groups.forEach((g, i) => { const p = L.h[i]; want.set('h' + g.key + '@' + cell, { kind: 'ho', g, l: (c + p.x) * cw, t: (r + p.y) * ch, s: p.s }); });
+      groups.forEach((g, i) => { const p = L.h[i]; want.set('h' + g.key + '@' + cell, { kind: 'ho', g, l: (c + p.x) * cw, t: (r + p.y) * ch, s: p.s, rail: S.map.cells[cell].t === 'rail', tk: S.map.cells[cell].tk || 0 }); });
     }
     const layer = $('tokens');
     const have = new Map([...layer.children].map(e => [e.dataset.k, e]));
@@ -273,6 +317,7 @@
       e.style.left = v.l + '%'; e.style.top = v.t + '%';
       e.style.width = v.s * cw + '%'; e.style.height = v.s * ch + '%';
       if (v.kind === 'ho') {
+        e.classList.toggle('onrail', !!v.rail); for (let k = 0; k < 6; k++) e.classList.toggle('tk' + k, !!v.rail && v.tk === k);
         const sig = v.g.type + v.g.n + '/' + v.g.hp;
         if (e.dataset.sig !== sig) {
           e.dataset.sig = sig;
@@ -336,11 +381,15 @@
     el.innerHTML = '<h2>' + esc(h) + '</h2><p>' + esc(msg) + '</p>';
   }
 
+  const trainOf = tk => (S.trains || []).find(t => t.track === (tk || 0));
+  const multiT = () => (S.trains || []).length > 1;
+  const lineName = tk => { const t = S.map.tracks && S.map.tracks[tk || 0]; return (t && t.name) || 'line ' + ((tk || 0) + 1); };
+  const cap = x => x.charAt(0).toUpperCase() + x.slice(1);
   function renderObj() {
     const el = $('obj');
     const got = S.crates.filter(c => c.taken).length, need = S.cratesNeeded, done = got >= need;
     const L = D.living(S), atExit = L.filter(x => x.cell === S.exit).length, holExit = D.hollowsIn(S, S.exit).length;
-    const bname = c => { const cell = S.map.cells[c.cell]; return cell.t === 'room' ? S.map.buildings[cell.b].name : 'Street'; };
+    const bname = c => { const cell = S.map.cells[c.cell]; return cell.t === 'room' ? S.map.buildings[cell.b].name : cell.t === 'rail' ? 'On the ' + (multiT() ? lineName(cell.tk) + ' ' : '') + 'train' + (trainOf(cell.tk) && !trainOf(cell.tk).here ? ' (away)' : '') : 'Street'; };
     let h = '<div class="objhead"><h2>Objective</h2><button data-o="brief">Briefing</button></div><ol class="steps">';
     if (need) h += '<li class="' + (done ? 'ok' : 'now') + '"><b>1. Grab ' + (need < S.crates.length ? 'any ' + need + ' of the ' + S.crates.length + ' ' : 'the ') + crateWord(need < S.crates.length ? S.crates.length : need) + '</b><span class="cnt">' + got + ' / ' + need + '</span><div class="crates">' +
       S.crates.map(c => '<button class="crt' + (c.taken ? ' got' : '') + '" data-cell="' + c.cell + '" title="Show on the map">' + (c.taken ? '\u2713 ' : '') + esc(bname(c)) + '</button>').join('') +
@@ -357,6 +406,17 @@
     h += '<li class="' + (done ? 'now' : 'wait') + '"><b>' + n + '. Escape through the EXIT</b><span class="cnt">' + out.length + ' escaped</span><small>' +
       (done ? 'Stand on the EXIT ' + exitWhere() + ' with no Hollow there and press Escape (free, ends that scavenger\u2019s turn). Escaped scavengers are safe but out of the fight, and no longer count toward Heat. The op ends when nobody is left on the board.' + (holExit ? ' Clear the ' + holExit + ' Hollow standing on it first.' : '') + (atExit ? ' ' + atExit + ' on the EXIT now.' : '') + (out.length ? ' Out: ' + out.map(x => esc(x.name)).join(', ') + '.' : '')
         : 'Unlocks once ' + need + ' crate' + (need > 1 ? 's are' : ' is') + ' taken. The EXIT is ' + exitWhere() + '.') + '</small></li></ol>';
+    (S.trains || []).forEach(t => {
+      const many = multiT(), nm = many ? lineName(t.track) : 'track';
+      const aboard = D.living(S).filter(x => S.map.cells[x.cell].t === 'rail' && (S.map.cells[x.cell].tk || 0) === t.track).length;
+      const E = { N: 'north', S: 'south', E: 'east', W: 'west' };
+      const route = t.none ? '' : t.from === t.to ? 'Trains come in from the ' + E[t.from] + ' and back out the same way. ' : 'Trains run from the ' + E[t.from] + ' to the ' + E[t.to] + '. ';
+      const msg = t.none ? 'This ' + nm + ' doesn\u2019t reach the edge of the map: no train will ever come.'
+        : t.blocked ? 'Held up: a barricade is on the ' + nm + '. Burn it (Molotov) and the train comes in at the next round end.'
+        : t.here ? 'In the station, doors open. Leaves at the end of round ' + t.leaveAfter + (aboard ? ', but not while anyone is aboard (' + aboard + ' now).' : ' unless someone is aboard.')
+        : !t.came ? 'Due at the end of round ' + t.first + '.' : 'Gone. Each round end rolls a die: ' + t.chance + '+ brings a train' + (t.roll ? ' (last roll ' + t.roll + ')' : '') + '.';
+      h += '<div class="bonus train"><b>' + (many ? esc(cap(nm)) : 'Train') + '</b><span class="cnt">' + (t.none ? 'none' : t.blocked ? 'blocked' : t.here ? 'in' : 'away') + '</span><small>' + esc(route + msg) + (t.none ? '' : ' Board through its doors to cross the tracks; anything on the train rides away with it.') + '</small></div>';
+    });
     if (bonus.length) {
       const st = o => {
         if (o.type === 'survivor') { const x = o.sid && D.getScav(S, o.sid); return !o.done ? ['', 'not found yet'] : x && x.escaped ? ['got', 'got out'] : x && x.dead ? ['lost', 'killed'] : ['', 'with you: get them out']; }
@@ -582,7 +642,7 @@
     const A = DZ_ART;
     const items = [['street', 'Street', 'Dashed lines mark zone borders'], ['roof', 'Sealed building', 'The word under the name says what\u2019s inside'],
       ['floor', 'Opened building', 'Scavenge each room once'], ['looted', 'Picked clean', 'Already searched'], ['hall', 'Corridor', 'Inside, but open floor. No searching'], ['door', 'Closed door', 'Needs a door tool'], ['doorOpen', 'Open door', 'Free to pass'],
-      ['crate', 'Supply crate', 'Grab them all'], ['key', 'Keycard', 'Unlocks a padlocked building'], ['locked', 'Locked door', 'Needs its keycard'], ['stash', 'Stash', 'Bonus gear'], ['survivor', 'Survivor', 'Bonus: rescue them'], ['breach', 'Breach', 'The Hollow pour in here'], ['dormant', 'Dormant breach', 'Opens later'],
+      ['crate', 'Supply crate', 'Grab them all'], ['key', 'Keycard', 'Unlocks a padlocked building'], ['barricade', 'Barricade', 'Blocks the zone. Burn it, or the Hollow batter it down'], ['rail', 'Track', 'Only crossable through a train'], ['train', 'Train', 'Doors open both sides while it\u2019s in'], ['locked', 'Locked door', 'Needs its keycard'], ['stash', 'Stash', 'Bonus gear'], ['survivor', 'Survivor', 'Bonus: rescue them'], ['breach', 'Breach', 'The Hollow pour in here'], ['dormant', 'Dormant breach', 'Opens later'],
       ['exit', 'Exit', 'Escape here once the crates are in'], ['body', 'Fallen scavenger', 'The bag shows gear left to search'], ['racket', 'Racket', 'Noise that draws the Hollow']];
     $('mapkey').innerHTML = '<h3>Map key</h3>' + items.map(([k, a, b]) => '<span>' + A.keyItem(k) + '<span>' + a + '<small>' + b + '</small></span></span>').join('') +
       HORDER.slice().reverse().map(t => { const H = C.hollows[t]; return '<span><svg viewBox="0 0 40 40"><use href="#hv-' + t + '"/></svg><span>' + esc(H.name) + '<small>' + ((H.hp || 1) > 1 ? 'Damage ' + H.tough + '+' + (t === 'behemoth' ? ' or fire' : '') + ' kills in 1 hit, else ' + H.hp + ' HP' + (H.regen ? ', heals each round' : '') : 'Any hit kills' + (H.acts > 1 ? ', acts twice' : '')) + '</small></span></span>'; }).join('');
@@ -732,6 +792,9 @@
       '<li><b>Move</b> 1 zone. Leaving a zone with Hollow costs +1 action per Hollow.</li>' +
       '<li><b>Open a door</b> with a door tool in hand. Opening a building for the first time makes the Hollow inside appear: one surge card per room.</li>' +
       '<li><b>Melee</b> Hollow in your zone. <b>Ranged</b>: a zone in range and line of sight (straight streets; only 1 zone into or inside buildings).</li>' +
+      '<li><b>Spawn points</b> sit in corridors. The first time any door into that corridor opens, each one draws a surge, once. Corridors with none stay quiet. An <b>ambush</b> spawn point\u2019s Hollow act straight away (a Sprinter can reach you and attack).</li>' +
+      '<li><b>Barricades</b> block a zone completely. The only way to clear one is fire: throw a Molotov at it. The Hollow can batter one down if it\u2019s in their way (4 hits; Brutes hit twice as hard). A barricade on the track stops any train coming in until it\u2019s burned.</li>' +
+      '<li><b>Trains</b>: a track splits the map. When a train pulls in (with Hollow aboard) its doors open on both sides for two rounds: walk through it to cross. It won\u2019t leave while a scavenger is aboard; Hollow still aboard leave with it. After it goes, every round ends with a die roll to see if another comes.</li>' +
       '<li><b>Objectives</b>: crates, keycards, stashes and survivors each take 1 action in their zone. A keycard unlocks a padlocked building. A stash hands out its gear. A rescued survivor joins the squad (controlled by whoever found them) from the next round. Bonus objectives are optional: finish them all for one grade step.</li>' +
       '<li><b>Scavenge</b> once per turn inside a building with no Hollow in the zone. Each room can only be searched once, and what you find depends on the building: the tag on its roof says what it holds (police: guns, hospitals and pharmacies: meds, garages and warehouses: tools, bars: Molotovs, diners and groceries: alarm clocks). If an ambush jumps you before you find anything, you can search that room again.</li>' +
       '<li><b>Alarm Clock</b>: throw it 1\u20133 zones from a hand. It rings (3 Racket) until the round ends, pulling Hollow that can\u2019t see a scavenger.</li>' +

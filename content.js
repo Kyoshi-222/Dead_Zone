@@ -1,4 +1,4 @@
-/* Dead Zone — content pack v0.13.0
+/* Dead Zone — content pack v0.17.1
    Everything the rules engine plays with lives here as plain data.
    To reskin or expand the game, edit or replace this file: new gear, enemy types,
    perks, scavengers, map blocks and ops need no engine changes unless they bring a
@@ -6,7 +6,7 @@
 (function (g) {
   const C = {};
 
-  C.meta = { name: 'Dead Zone', version: '0.13.0' };
+  C.meta = { name: 'Dead Zone', version: '0.17.1' };
 
   /* Heat: one track per scavenger. Kills and objectives raise it; each tier unlocks
      something, and the hottest living scavenger sets how hard the surges hit. */
@@ -361,7 +361,7 @@
        Interior     the inside of a big building: halls ('_') on the east and south edges,
                     joining neighbouring interior tiles into one corridor. Doors on those
                     edges open onto a street, or into a neighbour's room.
-     Grid legend:  .  road   ,  park   :  parking lot   -  alley   _  hall (indoors)
+     Grid legend:  .  road   ,  park   :  parking lot   -  alley   _  hall (indoors)   =  train track   ~  platform
                    a–f  buildings (touching zones with the same letter = one building)
      T4(code, name, road, grid, rooms, explicitDoors?) — doors are worked out automatically
      unless given (the original Supply Run blocks keep their exact doors).
@@ -429,6 +429,10 @@
       { a: ['Scrub Room', 'hospital'], b: ['Operating Room', 'hospital'], c: ['Recovery', 'hospital'], d: ['Morgue', 'hospital'] }, null, HALL_OUT),
     T4('14A', 'Office Wing', 'Interior', ['abb_', 'acc_', 'ddd_', '____'],
       { a: ['Offices', 'office'], b: ['Server Room', 'office'], c: ['Break Room', 'diner'], d: ['Security', 'police'] }, null, HALL_OUT),
+    // Rail: track ('=') with platforms ('~') either side. Line several up in a row (all at the same
+    // rotation) to run the track edge to edge and split the map.
+    T4('15A', 'Station Platform', 'Rail', ['....', '~~~~', '====', '~~~~'], {}),
+    T4('15B', 'Freight Yard', 'Rail', [':::a', '~~~~', '====', '~~~~'], { a: ['Freight Office', 'warehouse'] }),
     T4('14B', 'Lobby', 'Interior', ['____', '_aa_', '_bb_', '____'],
       { a: ['Gift Shop', 'grocery'], b: ['Reception', 'office'] }, null, [[1, 0, 'W'], [0, 2, 'N'], [2, 3, 'E'], [3, 1, 'S']])
   ];
@@ -437,7 +441,7 @@
     C.tiles['k' + t.code.toLowerCase()] = { code: t.code, name: t.name, road: t.road, grid: t.grid, rooms: t.rooms,
       doors: t.doors || autoDoors(t.grid, t.extra || []), size: 4 };
   });
-  C.tileRoads = ['Corner', 'Side', 'Through', 'Three sides', 'Island', 'Interior'];
+  C.tileRoads = ['Corner', 'Side', 'Through', 'Three sides', 'Island', 'Interior', 'Rail'];
 
   /* Op-specific tiles: draw a whole map zone by zone, then cut it into 4×4 tiles that travel
      inside the op (op.customBlocks), so the editor can still open and change it.
@@ -499,6 +503,31 @@
     },
     doors: [[2, 0, 'E'], [3, 4, 'W'], [2, 2, 'N'], [4, 1, 'E'], [5, 0, 'S'], [5, 3, 'W'], [4, 3, 'E'], [6, 4, 'E'], [7, 1, 'N'], [7, 3, 'N'], [7, 4, 'N'],
       [8, 1, 'E'], [9, 3, 'W'], [8, 4, 'W'], [3, 7, 'S'], [3, 8, 'S'], [3, 9, 'S'], [4, 7, 'W'], [5, 7, 'E'], [5, 9, 'W'], [7, 9, 'W'], [8, 7, 'E'], [8, 9, 'W'], [9, 8, 'S']]
+  };
+
+  const NIGHT = {
+    id: 'nt', name: 'Station',
+    grid: [
+      'AAA_BBBBCCC_',
+      'AAA_BBBBCCC_',
+      '____________',
+      'D_EEFFGGHHII',
+      '~~~~~~~~~~~~',
+      '============',
+      '~~~~~~~~~~~~',
+      '............',
+      '............',
+      'JJJ.KKK.LLLL',
+      'JJJ.KKK.LLLL',
+      'JJJ.KKK.LLLL'
+    ],
+    rooms: {
+      A: ['Ticket Office', 'office'], B: ['Waiting Room', 'house'], C: ['Newsstand', 'grocery'], D: ['Janitor', 'garage'], E: ['Lost & Found', 'house'],
+      F: ['Station Caf\u00e9', 'diner'], G: ['Restrooms', 'laundromat'], H: ['Security Post', 'police'], I: ['Staff Room', 'office'],
+      J: ['Hardware Store', 'garage'], K: ['Pharmacy', 'pharmacy'], L: ['Bar', 'bar']
+    },
+    doors: [[1, 2, 'S'], [1, 5, 'S'], [1, 9, 'S'], [3, 0, 'N'], [3, 2, 'N'], [3, 4, 'N'], [3, 6, 'N'], [3, 8, 'N'], [3, 10, 'N'], [4, 1, 'N'],
+      [9, 1, 'N'], [9, 5, 'N'], [9, 9, 'N'], [10, 8, 'W']]
   };
 
   C.ops = [
@@ -565,7 +594,29 @@
       breaches: [{ cell: [0, 4], active: true }, { cell: [11, 7], active: true }, { cell: [4, 11], active: true },
         { cell: [8, 0], active: false, activateOnObj: 0 }],
       loseOnAnyDeath: false
-    }
+    },
+    Object.assign({
+      id: 'night-train', name: 'Op 4 \u2014 Night Train',
+      brief: 'The track cuts town in two and the only way north is through a train. Grab the medical supplies from the Pharmacy, then catch the train in and take the cargo crate aboard it. Cross through the cars to the north platform, then fight down the station concourse to the street exit.',
+      tips: [
+        'The first train pulls in at the end of round 1 with Hollow aboard. It stays two rounds with its doors open, then pulls out, and won\u2019t leave while anyone is aboard.',
+        'Once it\u2019s gone, every round ends with a die roll: on 4+ another train comes in. The cargo crate rides with it.',
+        'The train\u2019s doors open on both sides every third zone. Step through and out the other side to cross.',
+        'The only way off the north platform is the door at its west end, into the concourse. Expect company in there. The EXIT is at the far east end.',
+        'Taking the cargo crate sets off the station alarm: Hollow start pouring out of the concourse stairwell.',
+        'Bonus: Nell is hiding in the Hardware Store, and the Security Post has a gun locker.'
+      ],
+      start: [8, 1], exit: [0, 11],
+      crates: [[11, 5], [5, 6]], cratesNeeded: 2,
+      train: { first: 1, chance: 4, dir: 'E' },
+      spawns: [{ cell: [3, 1], act: true }, [2, 6], [1, 11]],
+      objectives: [
+        { type: 'survivor', cell: [11, 0], who: 'nell' },
+        { type: 'stash', cell: [3, 8], name: 'gun locker', reward: ['shotgun', 'smg'] }
+      ],
+      breaches: [{ cell: [11, 3], active: true }, { cell: [11, 7], active: true }, { cell: [7, 11], active: true }, { cell: [0, 3], active: false, activateOnCrate: 1, note: 'Stairwell' }],
+      loseOnAnyDeath: false
+    }, C.cutMap(NIGHT))
   ];
 
   /* Retired ops, hidden from the op list; kept so older saved games still load. */

@@ -1,4 +1,4 @@
-/* Dead Zone — rules engine v0.13.0
+/* Dead Zone — rules engine v0.17.1
    Pure game logic: no DOM. Game state is plain JSON; every change goes through
    DZ.apply(state, action) or DZ.hollowStep(state). Dice come from a seeded RNG stored
    in the state, so a saved state replays identically (undo can't be used to re-roll),
@@ -47,7 +47,7 @@
     const first = op.blocks[0] && tileDef(op, op.blocks[0].block);
     return first ? first.grid.length : 5;
   }
-  const TERRAIN = { ',': 'park', ':': 'lot', '-': 'alley', '_': 'hall' };
+  const TERRAIN = { ',': 'park', ':': 'lot', '-': 'alley', '_': 'hall', '~': 'platform' };
 
   function buildMap(op) {
     const B = tileSizeOf(op);
@@ -66,6 +66,7 @@
         const ch = grid[r][c];
         const id = (p.at[0] * B + r) * w + (p.at[1] * B + c);
         if (ch === '.') cells[id] = { t: 'street' };
+        else if (ch === '=') cells[id] = { t: 'rail' };
         else if (TERRAIN[ch]) cells[id] = { t: 'street', f: TERRAIN[ch] };
         else {
           const bid = i + ch;
@@ -83,11 +84,109 @@
     });
     // Interior tiles put a door on every hall that reaches a tile edge. Where two halls meet, it's just an open corridor.
     for (const k in doors) { const [a, b] = k.split('-').map(Number); if (cells[a].f === 'hall' && cells[b].f === 'hall') delete doors[k]; }
-    return { w, h, cells, doors, buildings, tile: B };
+    // Rail: any number of straight tracks. Each track gets its own train, which fills it while it's in the station,
+    // in cars of 4 zones, with a door on both sides every third zone. A rail zone belongs to the longer straight run
+    // through it, so two tracks side by side stay two tracks, and where tracks cross, the longer line wins the crossing.
+    const rail = cells.map((x, i) => i).filter(i => cells[i].t === 'rail');
+    const isR = (r, c) => r >= 0 && c >= 0 && r < h && c < w && cells[r * w + c].t === 'rail';
+    const runLen = (i, dr, dc) => { const r = Math.floor(i / w), c = i % w; let n = 1, k = 1; while (isR(r + dr * k, c + dc * k)) { n++; k++; } k = 1; while (isR(r - dr * k, c - dc * k)) { n++; k++; } return n; };
+    const tdir = {}, crossings = [];
+    rail.forEach(i => {
+      const hl = runLen(i, 0, 1), vl = runLen(i, 1, 0);
+      tdir[i] = vl > hl ? 'v' : 'h';
+      if (hl >= 3 && vl >= 3) crossings.push(i);
+    });
+    const tracks = [];
+    rail.forEach(i => {
+      if (cells[i].tk != null) return;
+      const d = tdir[i], step = d === 'h' ? 1 : w, along = x => (d === 'h' ? x % w : Math.floor(x / w)), span = d === 'h' ? w : h;
+      // walk back to the start of this run, then forward to its end
+      let st = i;
+      while (along(st) > 0 && cells[st - step].t === 'rail' && tdir[st - step] === d && cells[st - step].tk == null) st -= step;
+      const tc = [];
+      for (let x = st; ; x += step) { tc.push(x); cells[x].tk = tracks.length; if (along(x) >= span - 1 || cells[x + step].t !== 'rail' || tdir[x + step] !== d || cells[x + step].tk != null) break; }
+      const doors = {}, cars = [];
+      tc.forEach(x => { if (along(x) % 3 === 1) doors[x] = true; });
+      for (let k = 0; k < tc.length; k += 4) cars.push(tc.slice(k, k + 4));
+      const ends = [];
+      if (along(tc[0]) === 0) ends.push(d === 'h' ? 'W' : 'N');
+      if (along(tc[tc.length - 1]) === span - 1) ends.push(d === 'h' ? 'E' : 'S');
+      tracks.push({ cells: tc, dir: d, cars, doors, ends, full: tc.length === span });
+    });
+    // Line names, so the log can tell several trains apart.
+    if (tracks.length > 1) {
+      tracks.forEach(t => {
+        const r = Math.floor(t.cells[0] / w), c = t.cells[0] % w;
+        t.name = t.dir === 'h' ? (r < h / 2 ? 'north' : 'south') + ' line' : (c < w / 2 ? 'west' : 'east') + ' line';
+      });
+      const seen = {};
+      tracks.forEach(t => { seen[t.name] = (seen[t.name] || 0) + 1; });
+      const cnt = {};
+      tracks.forEach(t => { if (seen[t.name] > 1) { cnt[t.name] = (cnt[t.name] || 0) + 1; t.name = t.name.replace(' line', ' line ' + cnt[t.name]); } });
+    }
+    // Everything on all tracks together (older code and the map key read these).
+    const cars = [].concat(...tracks.map(t => t.cars)), trainDoors = Object.assign({}, ...tracks.map(t => t.doors));
+    const railDir = tracks.length ? tracks[0].dir : null, railEnds = tracks.length ? tracks[0].ends : [];
+    // Corridors: each run of joined hall zones is one network. Like a building, it's sealed until a door into it opens.
+    const halls = [];
+    cells.forEach((x, i) => {
+      if (x.f !== 'hall' || x.hn != null) return;
+      const net = { zones: [], opened: false }, q = [i];
+      x.hn = halls.length;
+      while (q.length) {
+        const c = q.shift(); net.zones.push(c);
+        const r = Math.floor(c / w), cc = c % w;
+        [[r - 1, cc], [r + 1, cc], [r, cc - 1], [r, cc + 1]].forEach(([R, Cc]) => {
+          if (R < 0 || Cc < 0 || R >= h || Cc >= w) return;
+          const n = R * w + Cc;
+          if (cells[n].f === 'hall' && cells[n].hn == null && !doors[ek(c, n)]) { cells[n].hn = halls.length; q.push(n); }
+        });
+      }
+      halls.push(net);
+    });
+    return { w, h, cells, doors, buildings, tile: B, rail, railDir, cars, trainDoors, railEnds, tracks, crossings, halls };
   }
 
+  // Which track a rail zone is on (old saves without track ids: everything is track 0).
+  const tkOf = (s, c) => { const x = s.map.cells[c]; return x && x.tk != null ? x.tk : 0; };
+  // A track's train counts as in the station unless the state says otherwise (the editor and validator see every
+  // train as in), except on a track that never reaches the map edge: no train can get there.
+  function trainHere(s, cell) {
+    const tk = cell == null ? 0 : tkOf(s, cell);
+    if (s.trains) { const t = s.trains.find(x => x.track === tk); return !!(t && t.here); }
+    if (s.train) return !!s.train.here;
+    return s.noTrainTracks ? !s.noTrainTracks.includes(tk) : !s.noTrain;
+  }
+  // The config for track i: op.trains[i], or op.train for the first track (ops made before several tracks).
+  const trainCfg = (op, i) => (op.trains && op.trains[i]) || (i === 0 ? op.train : null) || {};
+  /* A train's route. Track reaching one map edge: in and back out that edge. Reaching both: it runs through,
+     travelling toward cfg.dir (an edge letter). Reaching neither: no train. Takes a track (or a map: its first track). */
+  const OPP = { N: 'S', S: 'N', E: 'W', W: 'E' };
+  function trainRoute(track, cfg) {
+    if (track && track.tracks) track = track.tracks[0];
+    const ends = (track && track.ends) || [];
+    if (!ends.length) return { none: true, ends };
+    if (ends.length === 1) return { from: ends[0], to: ends[0], ends };
+    const to = cfg && ends.includes(cfg.dir) ? cfg.dir : ends[1];
+    return { from: OPP[to], to, ends };
+  }
+  const barrAt = (s, cell) => (s.barricades || []).find(b => b.cell === cell);
+  const railFence = (s, a, b) => { const A = s.map.cells[a], B = s.map.cells[b]; return (A.t === 'rail') !== (B.t === 'rail') && (A.t === 'rail' ? B : A).t === 'street' && (A.t === 'rail' ? B : A).f !== 'hall'; };
   function edge(s, a, b) {
     const m = s.map, A = m.cells[a], B = m.cells[b];
+    if (A.t === 'rail' || B.t === 'rail') {
+      const tdoor = c => { const t = m.tracks && m.tracks[tkOf(s, c)]; return t ? !!t.doors[c] : !!(m.trainDoors && m.trainDoors[c]); };
+      if (A.t === 'rail' && B.t === 'rail') {
+        // Along one track: walk the cars while its train is in. Between two tracks side by side: step across
+        // where both trains are in and their doors face each other.
+        if (tkOf(s, a) === tkOf(s, b) || !m.tracks) return trainHere(s, a) ? 'open' : 'wall';
+        return trainHere(s, a) && trainHere(s, b) && tdoor(a) && tdoor(b) ? 'door-open' : 'wall';
+      }
+      // No train: the track is a fenced cutting nobody can cross. Train in: out through its doors.
+      const r = A.t === 'rail' ? a : b, o = A.t === 'rail' ? B : A;
+      if (!trainHere(s, r)) return 'wall';
+      return o.t === 'street' && o.f !== 'hall' && tdoor(r) ? 'door-open' : 'wall';
+    }
     const d = m.doors[ek(a, b)];
     if (d) return d.open ? 'door-open' : 'door';
     // Halls (building corridors) are open to each other, walled off from the outdoors except through doors.
@@ -95,7 +194,9 @@
     if (A.t === 'room' && B.t === 'room' && A.b === B.b) return 'open';
     return 'wall';
   }
-  const passable = (s, a, b) => { const e = edge(s, a, b); return e === 'open' || e === 'door-open'; };
+  const edgePass = (s, a, b) => { const e = edge(s, a, b); return e === 'open' || e === 'door-open'; };
+  // Barricades block a zone completely until they're burned or battered down.
+  const passable = (s, a, b) => edgePass(s, a, b) && !barrAt(s, a) && !barrAt(s, b);
 
   function neighbors(s, a) {
     const { w, h } = s.map, r = Math.floor(a / w), c = a % w, out = [];
@@ -124,12 +225,13 @@
     const w = s.map.w, ar = Math.floor(a / w), ac = a % w, br = Math.floor(b / w), bc = b % w;
     if (ar !== br && ac !== bc) return -1;
     const step = (Math.sign(br - ar)) * w + Math.sign(bc - ac);
-    let cur = a, dist = 0, room = s.map.cells[a].t === 'room';
+    const inside = t => t === 'room' || t === 'rail';
+    let cur = a, dist = 0, room = inside(s.map.cells[a].t);
     while (cur !== b) {
       const nx = cur + step;
-      if (!passable(s, cur, nx)) return -1;
+      if (!edgePass(s, cur, nx) || (barrAt(s, cur) && cur !== a)) return -1;
       cur = nx; dist++;
-      if (s.map.cells[cur].t === 'room') room = true;
+      if (inside(s.map.cells[cur].t)) room = true;
     }
     return room && dist > 1 ? -1 : dist;
   }
@@ -151,6 +253,18 @@
       if (b.activateOnCrate != null && !(b.activateOnCrate < (op.crates || []).length)) errors.push('Breach ' + (i + 1) + ' waits for a crate that doesn\u2019t exist.');
       if (inb(b.cell) && map.cells[id(b.cell)].t === 'room') warns.push('Breach ' + (i + 1) + ' is inside a building.');
     });
+    const E4 = { N: 'north', S: 'south', E: 'east', W: 'west' }, many = map.tracks.length > 1;
+    const routes = map.tracks.map((t, i) => trainRoute(t, trainCfg(op, i)));
+    map.tracks.forEach((t, i) => {
+      const nm = many ? 'Track ' + (i + 1) + ' (' + t.name + ')' : 'The track', rt = routes[i];
+      if (rt.none) warns.push(nm + ' doesn\u2019t reach the map edge, so no train will ever come' + (many ? ' on it.' : '.'));
+      else if (rt.from === rt.to) warns.push(nm + ' only reaches the ' + E4[rt.from] + ' edge: trains come in from there and back out the same way.');
+      else if (!t.full) warns.push(nm + ' doesn\u2019t run edge to edge, so it doesn\u2019t split the map.');
+      const off = n => (map.cells[n].t === 'street' && map.cells[n].f !== 'hall') || (map.cells[n].t === 'rail' && map.cells[n].tk !== i && map.tracks[map.cells[n].tk].doors[n]);
+      if (!rt.none && !Object.keys(t.doors).some(z => neighbors({ map }, +z).some(off)))
+        warns.push((many ? nm : 'The track') + ' has no platform or street beside its train doors: nobody can get on ' + (many ? 'that train.' : 'the train.'));
+    });
+    if (map.crossings.length) { const c = map.crossings[0]; warns.push('Two tracks cross at row ' + (Math.floor(c / w) + 1) + ', column ' + (c % w + 1) + '. Trains can\u2019t pass through a crossing: the shorter line stops there.'); }
     const objs = op.objectives || [], ON = { key: 'Keycard', stash: 'Stash', survivor: 'Survivor' };
     objs.forEach((o, i) => {
       const nm = (ON[o.type] || 'Objective') + ' ' + (i + 1);
@@ -162,23 +276,144 @@
       if (o.type === 'survivor' && o.who && !(K().npcs || {})[o.who]) errors.push(nm + ': unknown survivor.');
     });
     br.forEach((b, i) => { if (b.activateOnObj != null && !objs[b.activateOnObj]) errors.push('Breach ' + (i + 1) + ' waits for an objective that doesn\u2019t exist.'); });
+    (op.spawns || []).map(p => (Array.isArray(p) ? p : p.cell)).forEach((p, i) => {
+      if (!inb(p)) return errors.push('Spawn point ' + (i + 1) + ' is off the map.');
+      const c = map.cells[id(p)];
+      if (c.f !== 'hall') errors.push('Spawn point ' + (i + 1) + ' isn\u2019t in a corridor. Spawn points go in halls, and wake when a door into that corridor first opens.');
+      else if (inb(op.start) && map.cells[id(op.start)].hn === c.hn) warns.push('Spawn point ' + (i + 1) + ' is in the corridor the squad starts in, so it never wakes.');
+    });
+    (op.barricades || []).forEach((b, i) => {
+      if (!inb(b)) return errors.push('Barricade ' + (i + 1) + ' is off the map.');
+      const c = map.cells[id(b)];
+      if (c.t === 'room') errors.push('Barricade ' + (i + 1) + ' is inside a building: put barricades on streets, halls or the track.');
+      if (inb(op.start) && id(b) === id(op.start)) errors.push('A barricade is on the start zone.');
+    });
+    if ((op.barricades || []).length && !Object.values(map.buildings).some(b => (K().loot[b.kind] || {}).items && K().loot[b.kind].items.molotov) && !objs.some(o => o.type === 'stash' && (o.reward || []).includes('molotov')))
+      warns.push('Barricades need fire to burn, and nothing on this map gives out Molotovs (bars, garages, auto shops and diners do).');
     const need = op.cratesNeeded == null ? (op.crates || []).length : op.cratesNeeded;
     if (need > (op.crates || []).length) errors.push('The op needs ' + need + ' crates but only ' + (op.crates || []).length + ' are placed.');
     if (!need) warns.push('No crates needed: the EXIT is open from the first turn.');
     if (inb(op.start) && inb(op.exit) && id(op.start) === id(op.exit)) warns.push('The squad starts on the EXIT.');
     if (inb(op.start) && br.some(b => inb(b.cell) && id(b.cell) === id(op.start))) warns.push('A breach is on the start zone.');
-    // Reachability from the start, treating every door as openable.
+    // Reachability from the start, treating every door as openable and every train that can come as in.
+    // These are warnings, not errors: the op still plays, the designer just gets told what looks cut off.
     if (inb(op.start)) {
-      const fake = { map }, seen = new Set([id(op.start)]), q = [id(op.start)];
-      while (q.length) { const x = q.shift(); neighbors(fake, x).forEach(n => { const e = edge(fake, x, n); if (e !== 'wall' && !seen.has(n)) { seen.add(n); q.push(n); } }); }
-      if (inb(op.exit) && !seen.has(id(op.exit))) errors.push('The EXIT can\u2019t be reached from the start.');
-      (op.crates || []).forEach((c, i) => { if (inb(c) && !seen.has(id(c))) errors.push('Crate #' + (i + 1) + ' can\u2019t be reached from the start.'); });
-      objs.forEach((o, i) => { if (inb(o.cell) && !seen.has(id(o.cell))) errors.push((ON[o.type] || 'Objective') + ' ' + (i + 1) + ' can\u2019t be reached from the start.'); });
+      const noT = routes.map((r, i) => (r.none ? i : -1)).filter(i => i >= 0);
+      const reach = fk => { const seen = new Set([id(op.start)]), q = [id(op.start)]; while (q.length) { const x = q.shift(); neighbors(fk, x).forEach(n => { const e = edge(fk, x, n); if (e !== 'wall' && !seen.has(n)) { seen.add(n); q.push(n); } }); } return seen; };
+      const seen = reach({ map, noTrainTracks: noT });
+      // a second pass with every track open tells a cut-off track apart from a wall or a sealed building
+      const allIn = noT.length ? reach({ map, noTrainTracks: [] }) : seen;
+      const why = c => allIn.has(c) ? ' It\u2019s across a track no train can reach.' : map.cells[c].t === 'room' ? ' Its building has no door the squad can get to.' : map.cells[c].f === 'hall' ? ' Its corridor has no door the squad can get to.' : ' Walls or buildings cut it off.';
+      if (inb(op.exit) && !seen.has(id(op.exit))) warns.push('The EXIT can\u2019t be reached from the start.' + why(id(op.exit)));
+      (op.crates || []).forEach((c, i) => { if (inb(c) && !seen.has(id(c))) warns.push('Crate #' + (i + 1) + ' can\u2019t be reached from the start.' + why(id(c))); });
+      objs.forEach((o, i) => { if (inb(o.cell) && !seen.has(id(o.cell))) warns.push((ON[o.type] || 'Objective') + ' ' + (i + 1) + ' can\u2019t be reached from the start.' + why(id(o.cell))); });
       br.forEach((b, i) => { if (inb(b.cell) && !seen.has(id(b.cell))) warns.push('Breach ' + (i + 1) + ' is walled off: its Hollow can never reach the squad.'); });
       const sealed = Object.values(map.buildings).filter(b => !b.zones.some(z => seen.has(z)));
       if (sealed.length) warns.push(sealed.length + ' building' + (sealed.length > 1 ? 's have' : ' has') + ' no door the squad can reach.');
     }
     return { errors, warns, map };
+  }
+
+  /* ---------- Auto briefing: write the brief and field notes from what's on the map ---------- */
+  function autoBrief(op) {
+    const C = K(), map = buildMap(op), W = map.w, H = map.h, id = p => p[0] * W + p[1];
+    const inb = p => Array.isArray(p) && p[0] >= 0 && p[1] >= 0 && p[0] < H && p[1] < W;
+    const list = a => a.length <= 1 ? (a[0] || '') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+    const uniq = a => [...new Set(a)];
+    const region = p => {
+      const v = p[0] < H / 3 ? 'north' : p[0] >= (2 * H) / 3 ? 'south' : '', hz = p[1] < W / 3 ? 'west' : p[1] >= (2 * W) / 3 ? 'east' : '';
+      return v && hz ? v + '-' + hz : v || hz || 'middle';
+    };
+    const edgeOf = p => p[0] === 0 ? 'north' : p[0] === H - 1 ? 'south' : p[1] === 0 ? 'west' : p[1] === W - 1 ? 'east' : null;
+    const bOf = p => { const c = map.cells[id(p)]; return c && c.t === 'room' ? map.buildings[c.b] : null; };
+    const NOART = /^(Recovery|Security|Reception|Housekeeping|Lost & Found|Holding)$/;
+    const the = n => (NOART.test(n) ? n : 'the ' + n);
+    const place = p => {
+      const c = map.cells[id(p)];
+      if (c.t === 'room') return the(map.buildings[c.b].name);
+      if (c.t === 'rail') return 'the train';
+      if (c.f === 'hall') return 'the ' + region(p) + ' corridor';
+      if (c.f === 'platform') return 'the ' + region(p) + ' platform';
+      const e = edgeOf(p);
+      return e ? 'the ' + e + ' road' : 'the ' + region(p) + ' street';
+    };
+    const crates = (op.crates || []).filter(inb), need = op.cratesNeeded == null ? crates.length : Math.min(op.cratesNeeded, crates.length);
+    const objs = (op.objectives || []).filter(o => inb(o.cell)), keys = objs.filter(o => o.type === 'key' && inb(o.locks));
+    const stashes = objs.filter(o => o.type === 'stash'), survs = objs.filter(o => o.type === 'survivor');
+    const word = op.crateName || 'supply crate', plural = word.replace(/y$/, 'ie') + 's';
+    const lines = map.tracks.map((t, i) => ({ t, i, cfg: trainCfg(op, i), rt: trainRoute(t, trainCfg(op, i)) })).filter(l => !l.rt.none);
+    const hasTrain = lines.length > 0, manyT = lines.length > 1;
+    const E4 = { N: 'north', S: 'south', E: 'east', W: 'west' };
+    const bars = (op.barricades || []).filter(inb), railBars = bars.filter(b => map.cells[id(b)].t === 'rail');
+    const sent = [], tips = [];
+
+    // the brief
+    if (inb(op.start)) {
+      const sb = bOf(op.start);
+      sent.push(sb ? 'The squad starts inside ' + the(sb.name) + '.' : 'The squad starts on ' + place(op.start) + '.');
+    }
+    if (manyT) sent.push(lines.length + ' rail lines cross the map: the only way over a track is through a train, while one is in the station.' + (railBars.length ? ' A barricade blocks a track: no train comes in on that line until someone burns it.' : ''));
+    else if (hasTrain) sent.push('A rail line cuts the map in two: the only way across is through a train, while one is in the station.' + (railBars.length ? ' A barricade blocks the track, so no train can come in until someone burns it.' : ''));
+    if (crates.length) {
+      const where = uniq(crates.map(place));
+      sent.push((need === crates.length ? (crates.length === 1 ? 'Grab the ' + word : crates.length === 2 ? 'Grab both ' + plural : 'Grab all ' + crates.length + ' ' + plural) : 'Grab any ' + need + ' of the ' + crates.length + ' ' + plural) +
+        ' (' + list(where.map(w => w === 'the train' ? 'one on the train' : w)) + ').');
+    }
+    keys.forEach(k => { const b = bOf(k.locks); if (b) sent.push(the(b.name).replace(/^t/, 'T') + ' is padlocked; its keycard is in ' + place(k.cell) + '.'); });
+    if (inb(op.exit)) {
+      const eb = bOf(op.exit), e = edgeOf(op.exit), hall = map.cells[id(op.exit)].f === 'hall';
+      sent.push((crates.length ? 'Then get' : 'Get') + ' everyone out through the EXIT ' + (eb ? 'inside ' + the(eb.name) : hall ? 'at the end of ' + place(op.exit) : e ? 'on the ' + e + ' edge of the map' : 'in the ' + region(op.exit) + ' of the map') + '.');
+    }
+
+    // field notes
+    const lockedB = keys.map(k => bOf(k.locks)).filter(Boolean);
+    lockedB.forEach(b => {
+      const inside = crates.filter(c => bOf(c) === b).length, exitIn = inb(op.exit) && bOf(op.exit) === b;
+      if (exitIn) tips.push('The EXIT is inside the padlocked ' + b.name + ': you can\u2019t finish without its keycard.');
+      else if (inside) tips.push((inside > 1 ? inside + ' crates are' : 'A crate is') + ' inside the padlocked ' + b.name + ': get its keycard first.');
+    });
+    if (hasTrain) {
+      lines.forEach(({ t: tk, i, cfg: t, rt: route }) => {
+        const first = t.first || 1, ch = t.chance || 4, blk = railBars.some(b => map.cells[id(b)].tk === i);
+        const lead = manyT ? 'On the ' + tk.name + ', trains ' : 'Trains ';
+        tips.push((route.from === route.to ? lead + 'come in from the ' + E4[route.from] + ' and back out the same way.' : lead + 'run from the ' + E4[route.from] + ' to the ' + E4[route.to] + '.') +
+          ' The first ' + (blk ? 'is due' : 'pulls in') + ' at the end of round ' + first + (t.hollow !== false ? ' with Hollow aboard' : '') + '. It stays for two rounds with its doors open, and won\u2019t leave while anyone is on it.' +
+          (manyT ? ' After that, every round ends with a roll: ' + ch + '+ brings the next one.' : ''));
+        if (blk) tips.push('Burn the barricade on the ' + (manyT ? tk.name : 'track') + ' with a Molotov (throw it from the platform). Until then, no train' + (manyT ? ' on that line.' : '.'));
+      });
+      if (!manyT) tips.push('Once it leaves, every round ends with a die roll: on ' + (lines[0].cfg.chance || 4) + '+ another train comes in.');
+      const onTrain = crates.filter(c => map.cells[id(c)].t === 'rail').length;
+      if (onTrain) tips.push((onTrain > 1 ? onTrain + ' crates ride' : 'One crate rides') + ' the train. Grab it while the train is in, or wait for it to come back.');
+    }
+    (op.breaches || []).forEach(b => {
+      if (b.active || !inb(b.cell)) return;
+      let what = null;
+      const at = p => (map.cells[id(p)].t === 'rail' ? 'on ' : 'in ') + place(p), on = p => (map.cells[id(p)].f === 'hall' ? 'in ' : 'on ') + place(p);
+      if (b.activateOnCrate != null && crates[b.activateOnCrate]) what = 'the ' + word + ' ' + at(crates[b.activateOnCrate]);
+      if (b.activateOnObj != null && objs[b.activateOnObj]) { const o = objs[b.activateOnObj]; what = (o.type === 'key' ? 'the keycard' : o.type === 'stash' ? 'the ' + (o.name || 'stash') : 'the survivor') + ' in ' + place(o.cell); }
+      if (what) tips.push('Taking ' + what + ' opens a new breach ' + on(b.cell) + '.');
+    });
+    const act = (op.breaches || []).filter(b => b.active && inb(b.cell));
+    if (act.length) { const ws = uniq(act.map(b => place(b.cell))); tips.push('The Hollow come in at ' + (act.length === 1 ? 'one breach' : act.length + ' breaches') + (ws.length === 1 ? ' on ' + ws[0] : ': ' + list(ws)) + '.'); }
+    const streetBars = bars.length - railBars.length;
+    if (streetBars) tips.push((streetBars === 1 ? 'A barricade blocks ' + place(bars.find(b => map.cells[id(b)].t !== 'rail')) : streetBars + ' barricades block the way') + '. Only fire clears one: throw a Molotov at it. The Hollow can batter one down too.');
+    const onTrainBr = act.filter(b => map.cells[id(b.cell)].t === 'rail').length;
+    if (onTrainBr) tips.push('A breach on the train spawns Hollow every round while the train is in.');
+    const spAll = (op.spawns || []).map(p => (Array.isArray(p) ? { cell: p } : p)).filter(p => inb(p.cell) && map.cells[id(p.cell)].f === 'hall');
+    const sp = spAll.map(p => p.cell), amb = spAll.filter(p => p.act).length;
+    // keep the surprise: say the corridor isn't empty, not where or how many
+    if (sp.length) tips.push('Opening a door into ' + (uniq(sp.map(place)).length === 1 ? place(sp[0]) : 'a corridor') + ' wakes whatever is in there. Be ready when it opens.');
+    const inside = act.filter(b => map.cells[id(b.cell)].f === 'hall');
+    if (inside.length) tips.push('A stairwell inside spills Hollow into the corridors every round.');
+    stashes.forEach(o => tips.push('Bonus: the ' + (o.name || 'stash') + ' in ' + place(o.cell) + ' holds ' + list((o.reward || ['shotgun']).map(g => C.gear[g].name)) + '.'));
+    survs.forEach(o => { const n = (C.npcs || {})[o.who || 'okafor']; if (n) tips.push('Bonus: ' + n.name + ' (' + n.role.toLowerCase() + ') is hiding in ' + place(o.cell) + '. Rescue them and get them out.'); });
+    if (stashes.length + survs.length > 1) tips.push('Finish every bonus and your grade goes up one step.');
+    const tags = {};
+    Object.values(map.buildings).forEach(b => { const t = (C.loot[b.kind] || {}).tag; if (t === 'Guns' || t === 'Meds' || t === 'Fire') (tags[t] = tags[t] || new Set()).add(b.name); });
+    const tagLine = ['Guns', 'Meds', 'Fire'].filter(t => tags[t]).map(t => t.toLowerCase() + ' in ' + list([...tags[t]].slice(0, 3).map(the)));
+    if (tagLine.length) tips.push('Worth searching: ' + tagLine.join('; ') + '.');
+    if (op.loseOnAnyDeath) tips.push('Nobody can die on this one: a single death fails the op.');
+    return { brief: sent.join(' '), tips: tips.slice(0, 8) };
   }
 
   /* ---------- Queries ---------- */
@@ -246,7 +481,19 @@
     // Starting inside a building: that building is already open (no surge when the squad is already in it).
     const startCell = s.map.cells[cid(op.start)];
     if (startCell && startCell.t === 'room') s.map.buildings[startCell.b].opened = true;
+    if (startCell && startCell.f === 'hall' && s.map.halls[startCell.hn]) s.map.halls[startCell.hn].opened = true;
     s.breaches = op.breaches.map(b => ({ cell: cid(b.cell), active: !!b.active, activateOnCrate: b.activateOnCrate, activateOnObj: b.activateOnObj, note: b.note || '' }));
+    // Trains: first one pulls in at the end of round `first`; after each one leaves, every round end rolls a die.
+    // One train per track.
+    s.trains = s.map.tracks.map((tk, i) => {
+      const t = trainCfg(op, i), rt = trainRoute(tk, t);
+      return rt.none ? { track: i, none: true, here: false } :
+        { track: i, here: false, first: t.first || 1, chance: t.chance || 4, came: false, leaveAfter: null, roll: null, from: rt.from, to: rt.to, riders: t.hollow !== false, blocked: false };
+    });
+    s.barricades = (op.barricades || []).map(b => ({ cell: cid(b), hp: 4 }));
+    // Spawn points: wake once, when their corridor's first door opens. One in a corridor the squad starts in never fires.
+    s.spawns = (op.spawns || []).map(p => (Array.isArray(p) ? { cell: cid(p), used: false } : { cell: cid(p.cell), used: false, act: !!p.act }));
+    (s.spawns || []).forEach(p => { const c = s.map.cells[p.cell]; if (c.hn == null || s.map.halls[c.hn].opened) p.used = true; });
     // Extra objectives: keycards (unlock a building), stashes (bonus gear), survivors (rescue: they join the squad).
     s.objs = (op.objectives || []).map((o, i) => {
       const x = { i, type: o.type, cell: cid(o.cell), done: false, name: o.name || OBJ_NAMES[o.type] || 'objective' };
@@ -429,19 +676,66 @@
       wound(s, v, true);
       return;
     }
-    const t = chooseTarget(s, h);
-    if (t == null || t === h.cell) return;
-    const dist = bfs(s, t);
-    const opts = openNeighbors(s, h.cell).filter(n => dist[n] === dist[h.cell] - 1);
-    if (opts.length) h.cell = opts[ri(s, opts.length)];
+    let t = chooseTarget(s, h);
+    if (t === h.cell) return;
+    if (t != null) {
+      const dist = bfs(s, t);
+      const opts = openNeighbors(s, h.cell).filter(n => dist[n] === dist[h.cell] - 1);
+      if (opts.length) { h.cell = opts[ri(s, opts.length)]; return; }
+    }
+    // No open way to anyone: batter at a barricade in the way.
+    if (!(s.barricades || []).length) return;
+    const thru = bfsThru(s, h.cell), tgt = t != null && thru[t] < Infinity ? t
+      : living(s).map(x => x.cell).concat(Object.keys(s.racket).filter(c => s.racket[c] > 0).map(Number)).filter(c => thru[c] < Infinity).sort((a, b) => thru[a] - thru[b])[0];
+    if (tgt == null) return;
+    const back = bfsThru(s, tgt);
+    const step = neighbors(s, h.cell).filter(n => edgePass(s, h.cell, n) && back[n] === back[h.cell] - 1);
+    const bar = step.map(n => barrAt(s, n)).find(Boolean);
+    if (bar) {
+      const dmg = { brute: 2, behemoth: 4 }[h.type] || 1;
+      bar.hp -= dmg;
+      if (bar.hp <= 0) { s.barricades = s.barricades.filter(b => b !== bar); log(s, 'A ' + K().hollows[h.type].name + ' smashes through a barricade!', 'warn'); s.fx.push({ kind: 'breach', cell: bar.cell }); }
+      else log(s, 'A ' + K().hollows[h.type].name + ' batters a barricade (' + bar.hp + ' of 4 left).', 'warn');
+    } else if (step.length) h.cell = step[ri(s, step.length)];
+  }
+  /* A sealed corridor wakes when its first door opens: every spawn point placed in it (op.spawns) draws a
+     surge. A corridor without spawn points stays quiet. */
+  function wakeHall(s, door) {
+    const hn = s.map.cells[door].hn, net = s.map.halls && s.map.halls[hn];
+    if (!net || net.opened) return;
+    net.opened = true;
+    const spots = (s.spawns || []).filter(p => !p.used && s.map.cells[p.cell].hn === hn);
+    if (!spots.length) return;
+    log(s, 'The corridor beyond is not empty \u2014 Hollow stir in the halls.', 'warn');
+    spots.forEach(p => {
+      p.used = true; s.fx.push({ kind: 'breach', cell: p.cell });
+      const before = new Set(s.hollows.map(h => h.id));
+      resolveSurge(s, p.cell, true);
+      if (!p.act) return;
+      // Ambush: whatever appears here gets one activation straight away (a Sprinter's is two actions).
+      // an ambush always has someone behind the door
+      if (!s.hollows.some(h => !before.has(h.id))) spawn(s, 'shambler', 1, p.cell);
+      const fresh = s.hollows.filter(h => !before.has(h.id));
+      if (fresh.length) log(s, 'They\u2019re right there \u2014 the Hollow at the door lunge before anyone can react!', 'warn');
+      fresh.forEach(h => { hollowAct(s, h); if (h.type === 'sprinter') hollowAct(s, h); });
+    });
+  }
+  // Distances as if barricades weren't there (they still stop at walls and closed doors).
+  function bfsThru(s, from) {
+    const dist = new Array(s.map.cells.length).fill(Infinity);
+    dist[from] = 0;
+    const q = [from];
+    while (q.length) { const x = q.shift(); for (const n of neighbors(s, x)) if (dist[n] === Infinity && edgePass(s, x, n)) { dist[n] = dist[x] + 1; q.push(n); } }
+    return dist;
   }
 
   function hollowStep(s) {
+    if (!s.trains) migrate(s);
     s.fx = [];
     if (s.phase !== 'hollows') return null;
     if (!s.hsteps) {
       s.hsteps = ['act', 'sprint'];
-      s.breaches.forEach((b, i) => { if (b.active) s.hsteps.push('spawn:' + i); });
+      s.breaches.forEach((b, i) => { if (b.active && (s.map.cells[b.cell].t !== 'rail' || trainHere(s, b.cell))) s.hsteps.push('spawn:' + i); });
       s.hsteps.push('end');
       s.scav.forEach(x => { x.toughUsed = false; });
       log(s, 'The Hollow move.', 'round');
@@ -458,8 +752,56 @@
     return step;
   }
 
+  /* ---------- Trains ---------- */
+  function trainTick(s) { (s.trains || []).forEach(t => tickTrain(s, t)); }
+  function tickTrain(s, t) {
+    const r = s.round, tk = s.map.tracks[t.track] || { cars: s.map.cars }, onRail = c => s.map.cells[c].t === 'rail' && tkOf(s, c) === t.track;
+    if (!t || t.none) return;
+    const E4 = { N: 'north', S: 'south', E: 'east', W: 'west' }, many = (s.trains || []).filter(x => !x.none).length > 1;
+    const A = many ? 'The ' + tk.name + ' train' : 'The train', a = many ? 'A train on the ' + tk.name : 'A train';
+    if (t.here) {
+      if (r < t.leaveAfter) { log(s, A + ' waits at the platform one more round, doors open.'); return; }
+      const aboard = living(s).filter(x => onRail(x.cell));
+      if (aboard.length) { t.leaveAfter = r + 1; log(s, A + ' can\u2019t leave: ' + aboard.map(x => x.name).join(', ') + (aboard.length > 1 ? ' are' : ' is') + ' aboard. It waits another round.', 'warn'); return; }
+      const gone = s.hollows.filter(h => onRail(h.cell)).length;
+      s.hollows = s.hollows.filter(h => !onRail(h.cell));
+      t.here = false; t.roll = null;
+      log(s, (many ? A + '\u2019s doors close and it' : 'Doors close and the train') + ' pulls out ' + (t.to === t.from ? 'the way it came' : 'to the ' + E4[t.to]) + (gone ? ', taking ' + gone + ' Hollow with it.' : '.') + ' Anything still aboard goes with it.', 'warn');
+      return;
+    }
+    // A barricade on the track: no train can get in until it's burned.
+    // A train that was due waits down the line and comes in at the next round end after the track is clear.
+    const blocked = (s.barricades || []).some(b => onRail(b.cell)), due = !t.came && r >= t.first;
+    if (blocked) {
+      if ((due || t.came) && !t.blocked) { log(s, 'A train horn sounds down the ' + (many ? tk.name : 'line') + ', but the barricade on the track stops it. Burn the barricade to let a train in.', 'warn'); t.blocked = true; }
+      return;
+    }
+    let comes = false;
+    if (t.blocked) { t.blocked = false; comes = true; }
+    else if (!t.came) comes = due;
+    else { const d = d6(s); t.roll = d; comes = d >= t.chance; log(s, (many ? tk.name.replace(/^./, c => c.toUpperCase()) + ' train' : 'Train') + ' check: rolled ' + d + (comes ? ' \u2014 a train is coming in.' : ' \u2014 no train yet (needs ' + t.chance + '+).')); }
+    if (!comes) return;
+    t.here = true; t.came = true; t.leaveAfter = r + 2;
+    log(s, a + ' pulls in from the ' + E4[t.from] + '. The doors slide open' + (t.riders ? ' \u2014 and the Hollow pour out.' : '.'), 'warn');
+    if (t.riders) tk.cars.forEach(car => { const z = car[Math.floor(car.length / 2)]; resolveSurge(s, z, true); });
+  }
+
+  /* Old saves: one train in s.train, one track in the map. Bring them up to the several-track shape. */
+  function migrate(s) {
+    if (!s || !s.map) return s;
+    const m = s.map;
+    if (!m.tracks) {
+      m.tracks = m.rail && m.rail.length ? [{ cells: m.rail.slice(), dir: m.railDir === 'v' ? 'v' : 'h', cars: m.cars || [], doors: m.trainDoors || {}, ends: m.railEnds || [], full: true }] : [];
+      m.crossings = [];
+      (m.rail || []).forEach(i => { m.cells[i].tk = 0; });
+    }
+    if (!s.trains) { s.trains = s.train ? [Object.assign({ track: 0 }, s.train)] : []; delete s.train; }
+    return s;
+  }
+
   function endRound(s) {
     s.hsteps = null;
+    trainTick(s);
     // Regenerating Hollow (content flag) shrug off their wounds between rounds.
     const healed = s.hollows.filter(h => K().hollows[h.type].regen && hollowHp(h) < hollowMaxHp(h.type));
     healed.forEach(h => { h.hp = hollowMaxHp(h.type); });
@@ -566,7 +908,24 @@
       if (w.fire && scavIn(s, c).length) return;
       out.push(c);
     });
+    if (w.fire) (s.barricades || []).forEach(b => { const d = fireReach(s, sc.cell, b.cell); if (d >= w.range[0] && d <= w.range[1] && d >= 0 && !out.includes(b.cell)) out.push(b.cell); });
     return out;
+  }
+
+  // How far a Molotov thrown at a barricade travels: a straight clear line, and it can be lobbed over the track's edge.
+  function fireReach(s, a, b) {
+    if (a === b) return 0;
+    const w = s.map.w, ar = Math.floor(a / w), ac = a % w, br = Math.floor(b / w), bc = b % w;
+    if (ar !== br && ac !== bc) return -1;
+    const step = Math.sign(br - ar) * w + Math.sign(bc - ac);
+    let cur = a, d = 0;
+    while (cur !== b) {
+      const nx = cur + step;
+      if (!(edgePass(s, cur, nx) || (nx === b && railFence(s, cur, nx)))) return -1;
+      if (cur !== a && barrAt(s, cur)) return -1;
+      cur = nx; d++;
+    }
+    return d;
   }
 
   /* Loot: each building kind has its own weighted table (C.loot). Draws use the state's RNG. */
@@ -617,6 +976,7 @@
     const C = K(), w = gear(sc.hands[hand]);
     if (!w) return null;
     if (w.lure) return { lure: true, order: [], total: 0, friends: [] };
+    if (w.fire && barrAt(s, target)) return { barricade: true, fire: true, order: [], total: 0, friends: [] };
     const melee = w.kind === 'melee', dmg = (w.dmg || 0) + (melee ? perkCount(sc, 'meleeDmg') : 0);
     const list = hollowsIn(s, target).slice().sort((a, b) => C.hollows[a.type].hitOrder - C.hollows[b.type].hitOrder || hollowHp(a) - hollowHp(b) || a.id - b.id);
     const per = h => (w.fire || dmg >= C.hollows[h.type].tough) ? 1 : Math.ceil(hollowHp(h) / Math.max(1, dmg));
@@ -699,6 +1059,7 @@
 
   /* ---------- Apply an action. Returns null on success, or an error string. ---------- */
   function apply(s, a) {
+    if (!s.trains) migrate(s);
     const err = applyAction(s, a);
     // Whatever happened (a death in the squad's turn, say), move on if the current player has nobody left to act.
     if (!err && s.phase === 'players' && !s.queue.length && (s.active == null || !canControl(s, getScav(s, s.active)))) { if (s.active != null && getScav(s, s.active).dead) s.active = null; skipEmptyPlayers(s); }
@@ -740,6 +1101,7 @@
         if (tool.loud) addRacket(s, sc.cell);
         a.door.split('-').map(Number).forEach(c => {
           const cell = s.map.cells[c];
+          if (cell.f === 'hall') return wakeHall(s, c);
           if (cell.t !== 'room') return;
           const b = s.map.buildings[cell.b];
           if (b.opened) return;
@@ -761,6 +1123,17 @@
       case 'ranged': {
         if (!rangedTargets(s, sc, a.hand).includes(a.to)) return 'No valid shot there.';
         const lw = gear(sc.hands[a.hand]);
+        const bar = lw.fire && barrAt(s, a.to);
+        if (bar) {
+          // Fire is the only way through a barricade.
+          spend(s, sc, cost(sc, 1, 'freeRanged'));
+          s.barricades = s.barricades.filter(b => b !== bar);
+          log(s, sc.name + ' hurls a ' + lw.name + ' \u2014 the barricade' + (s.map.cells[bar.cell].t === 'rail' ? ' on the track' : '') + ' goes up in flames and collapses.', 'kill');
+          addRacket(s, sc.cell);
+          s.gearDiscard.push(sc.hands[a.hand]); sc.hands[a.hand] = null;
+          s.fx.push({ kind: 'breach', cell: bar.cell });
+          return null;
+        }
         if (lw.lure) {
           // A lure isn't an attack: it plants Racket where it lands and is gone.
           spend(s, sc, { n: 1 });
@@ -962,7 +1335,7 @@
   }
 
   g.DZ = {
-    newGame, apply, hollowStep, shotPreview, validateOp, lootTable, doorLocked, objAt, bonusObjs, bonusDone, charDef, rotBlock, tileDef, tileSizeOf, hollowHp, hollowMaxHp, cratesDone, finishOp, options, canControl, rangedTargets, moveTargets, doorTargets, doorTool,
+    newGame, apply, hollowStep, shotPreview, validateOp, autoBrief, trainHere, trainRoute, trainCfg, migrate, barrAt, lootTable, doorLocked, objAt, bonusObjs, bonusDone, charDef, rotBlock, tileDef, tileSizeOf, hollowHp, hollowMaxHp, cratesDone, finishOp, options, canControl, rangedTargets, moveTargets, doorTargets, doorTool,
     los, edge, ek, neighbors, hollowsIn, scavIn, tierOf, teamTier, maxActions, actionsLeft,
     currentPlayer, order, inventory, slotGet, has, getScav, living, SLOTS, buildMap,
     content: K
