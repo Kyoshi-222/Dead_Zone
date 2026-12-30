@@ -1,4 +1,4 @@
-/* Dead Zone — board art v0.7.0
+/* Dead Zone — board art v0.13.0
    Draws the map as SVG strings from game state. No rules here, no DOM writes.
    Each cell is 100 units. Decoration is seeded by cell index so it never flickers. */
 (function (g) {
@@ -29,6 +29,11 @@
       '<pattern id="pPlank" width="100" height="32" patternUnits="userSpaceOnUse"><rect width="100" height="32" fill="#5d4532"/><path d="M0 .5H100M0 16.5H100M32 0V16M78 0V16M14 16V32M58 16V32" stroke="#3f2e21" stroke-width="1.4"/><path d="M5 8H26M40 24H52M84 8H96" stroke="#6b513c" stroke-width="1"/></pattern>' +
       '<pattern id="pConc" width="50" height="50" patternUnits="userSpaceOnUse"><rect width="50" height="50" fill="#4b4945"/><path d="M0 .5H50M.5 0V50" stroke="#3e3c39" stroke-width="1.4"/>' + specks(50, 10, ['#55524d', '#424039'], 41, 1.2) + '</pattern>' +
       '<pattern id="pCarpet" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#3c4251"/><circle cx="2" cy="2" r="1" fill="#464d5e"/><circle cx="6" cy="6" r="1" fill="#353a48"/></pattern>' +
+      '<pattern id="pGrass" width="40" height="40" patternUnits="userSpaceOnUse"><rect width="40" height="40" fill="#34432c"/>' + specks(40, 22, ['#3d4f33', '#2c3a25', '#45583a'], 51, 1.4) + '</pattern>' +
+      '<pattern id="pLot" width="64" height="64" patternUnits="userSpaceOnUse"><rect width="64" height="64" fill="#3a3734"/>' + specks(64, 30, ['#45413c', '#312f2c'], 61) + '</pattern>' +
+      '<pattern id="pAlley" width="48" height="48" patternUnits="userSpaceOnUse"><rect width="48" height="48" fill="#2b2825"/>' + specks(48, 26, ['#34302c', '#24211f'], 71) + '</pattern>' +
+      '<pattern id="pStone" width="40" height="40" patternUnits="userSpaceOnUse"><rect width="40" height="40" fill="#5b5550"/><path d="M0 .5H40M0 20.5H40M.5 0V20M20.5 20V40" stroke="#48433f" stroke-width="1.4"/></pattern>' +
+      '<pattern id="pMint" width="25" height="25" patternUnits="userSpaceOnUse"><rect width="25" height="25" fill="#56635f"/><path d="M0 .5H25M.5 0V25" stroke="#4a5652" stroke-width="1"/></pattern>' +
       '<radialGradient id="gRed"><stop offset="0" stop-color="#ff3b2a" stop-opacity=".6"/><stop offset="1" stop-color="#ff3b2a" stop-opacity="0"/></radialGradient>' +
       '<radialGradient id="gGold"><stop offset="0" stop-color="#f2c14e" stop-opacity=".45"/><stop offset="1" stop-color="#f2c14e" stop-opacity="0"/></radialGradient>' +
       '<radialGradient id="gHole"><stop offset="0" stop-color="#000"/><stop offset=".7" stop-color="#120505"/><stop offset="1" stop-color="#2a0c08"/></radialGradient>' +
@@ -42,7 +47,7 @@
     const { w, h, cells } = S.map;
     const rc = i => [Math.floor(i / w), i % w];
     const nb = (i, d) => { const [r, c] = rc(i); const R = r + DIRS[d][0], C = c + DIRS[d][1]; return R < 0 || C < 0 || R >= h || C >= w ? -1 : R * w + C; };
-    const isStreet = i => i >= 0 && cells[i].t === 'street';
+    const isStreet = i => i >= 0 && cells[i].t === 'street' && cells[i].f !== 'hall';
     const sameB = (a, b) => b >= 0 && cells[a].t === 'room' && cells[b].t === 'room' && cells[a].b === cells[b].b;
     return { w, h, cells, rc, nb, isStreet, sameB };
   }
@@ -78,14 +83,49 @@
       () => '<rect x="10" y="3" width="54" height="20" fill="#6e5c49" stroke="#2a2219" stroke-width="2"/><rect x="18" y="6" width="16" height="4" fill="#1c1f24"/><rect x="44" y="8" width="12" height="9" fill="#d8d4cb"/><circle cx="37" cy="32" r="7" fill="#2b2f37" stroke="#15171b" stroke-width="2"/>'
     ]
   };
+  Object.assign(PIECES, {
+    police: [
+      () => '<rect x="8" y="3" width="50" height="18" fill="#4d5560" stroke="#1d2126" stroke-width="2"/><rect x="14" y="6" width="14" height="9" fill="#1c1f24"/><circle cx="40" cy="30" r="6" fill="#2b2f37"/>' +
+        '<rect x="64" y="2" width="32" height="34" fill="none" stroke="#9aa3ad" stroke-width="2.5"/>' + [70, 77, 84, 91].map(x => '<path d="M' + x + ' 2v34" stroke="#9aa3ad" stroke-width="2"/>').join(''),
+      () => '<rect x="10" y="3" width="80" height="16" fill="#3b4a66" stroke="#1d2433" stroke-width="2"/><path d="M18 11h20M48 11h12" stroke="#c9d3e0" stroke-width="2"/><circle cx="76" cy="11" r="4" fill="#e8c35a"/>'
+    ],
+    school: [
+      () => [0, 1, 2].map(i => '<rect x="' + (10 + i * 28) + '" y="6" width="20" height="13" fill="#a87d4d" stroke="#3d2a14" stroke-width="1.6"/><rect x="' + (14 + i * 28) + '" y="22" width="12" height="7" rx="2" fill="#4d6a8a"/>').join('') + '<rect x="8" y="1" width="84" height="3" fill="#2b4a33"/>',
+      () => '<rect x="6" y="2" width="88" height="8" fill="#2f4f3a" stroke="#1a2a1f" stroke-width="1.5"/><path d="M16 6h18M44 6h8" stroke="#dfe8dc" stroke-width="1.6"/><rect x="36" y="16" width="28" height="12" fill="#8a6a45" stroke="#3d2a14" stroke-width="1.5"/>'
+    ],
+    church: [
+      () => '<rect x="10" y="6" width="80" height="9" rx="2" fill="#6b4a30" stroke="#2a1a0c" stroke-width="1.6"/><rect x="10" y="22" width="80" height="9" rx="2" fill="#6b4a30" stroke="#2a1a0c" stroke-width="1.6"/>',
+      () => '<rect x="30" y="3" width="40" height="16" fill="#e4dccb" stroke="#4a4236" stroke-width="1.6"/><path d="M50 5v12M45 9h10" stroke="#b08a3a" stroke-width="2"/><circle cx="24" cy="12" r="3" fill="#f2c14e"/><circle cx="76" cy="12" r="3" fill="#f2c14e"/>'
+    ],
+    hospital: [
+      () => '<rect x="10" y="3" width="34" height="42" rx="3" fill="#e6e8ea" stroke="#5a6066" stroke-width="2"/><rect x="13" y="6" width="28" height="9" rx="2" fill="#fafafa"/><rect x="10" y="22" width="34" height="23" fill="#7fa6c9"/><path d="M58 4v30M52 6h12" stroke="#9aa3ad" stroke-width="2"/><rect x="54" y="10" width="8" height="10" rx="2" fill="#bfe0f0"/>',
+      () => '<rect x="8" y="3" width="84" height="14" fill="#d8dcdf" stroke="#4a5056" stroke-width="2"/><path d="M20 10h10M25 5v10" stroke="#d6392a" stroke-width="3"/><rect x="60" y="6" width="22" height="8" fill="#7fa6c9"/>'
+    ],
+    bar: [
+      () => '<rect x="0" y="3" width="100" height="14" fill="#5a3826" stroke="#24160d" stroke-width="2"/>' + [12, 22, 32, 46, 58, 70, 84].map((x, i) => '<rect x="' + x + '" y="1" width="4" height="9" rx="1" fill="' + ['#4f7a52', '#8a3b2e', '#c9a64a', '#6a8aa8'][i % 4] + '"/>').join('') +
+        [20, 50, 80].map(x => '<circle cx="' + x + '" cy="27" r="5" fill="#3a2418" stroke="#1a0e08" stroke-width="1.5"/>').join(''),
+      () => '<circle cx="30" cy="22" r="12" fill="#2a5a3a" stroke="#1a2a1f" stroke-width="2"/><circle cx="70" cy="22" r="10" fill="#5a3826" stroke="#24160d" stroke-width="2"/>'
+    ],
+    grocery: [
+      () => '<rect x="4" y="3" width="92" height="15" fill="#3b3a38" stroke="#1c1b1a" stroke-width="2"/>' + Array.from({ length: 14 }, (_, i) => '<circle cx="' + (10 + i * 6.3) + '" cy="10" r="2.6" fill="' + ['#d6392a', '#e8b13a', '#7fcf8e', '#e8742c'][i % 4] + '"/>').join(''),
+      () => '<rect x="12" y="4" width="30" height="20" fill="#9aa3ad" stroke="#3d4248" stroke-width="2"/><path d="M16 9h22M16 15h22" stroke="#6a7178" stroke-width="2"/><rect x="58" y="6" width="30" height="12" fill="#c9a64a" stroke="#4a3418" stroke-width="1.6"/>'
+    ]
+  });
   const CENTER = {
     house: () => '<rect x="28" y="30" width="44" height="40" rx="3" fill="#7a3d33" opacity=".55"/><rect x="33" y="35" width="34" height="30" fill="none" stroke="#c9a46a" stroke-width="2" opacity=".5"/>',
     garage: () => '<g opacity=".7"><rect x="22" y="30" width="56" height="40" rx="12" fill="#5c6e7c" stroke="#1c2226" stroke-width="2.5"/><rect x="30" y="35" width="14" height="30" rx="4" fill="#26323a"/><rect x="58" y="36" width="10" height="28" rx="3" fill="#26323a"/></g>',
     warehouse: () => '<g opacity=".75"><rect x="58" y="58" width="30" height="30" fill="#8e6c40" stroke="#3d2a12" stroke-width="2"/><path d="M58 73h30M73 58v30" stroke="#3d2a12" stroke-width="1.5"/></g>',
     diner: () => '<circle cx="78" cy="78" r="10" fill="#7b7166" stroke="#2a2420" stroke-width="2" opacity=".7"/>',
-    office: () => '<rect x="62" y="66" width="26" height="22" fill="#6e5c49" stroke="#2a2219" stroke-width="2" opacity=".6"/>'
+    office: () => '<rect x="62" y="66" width="26" height="22" fill="#6e5c49" stroke="#2a2219" stroke-width="2" opacity=".6"/>',
+    church: () => '<rect x="22" y="60" width="56" height="8" rx="2" fill="#6b4a30" opacity=".6"/><rect x="22" y="76" width="56" height="8" rx="2" fill="#6b4a30" opacity=".6"/>',
+    school: () => '<g opacity=".6">' + [0, 1].map(i => '<rect x="' + (24 + i * 30) + '" y="64" width="20" height="13" fill="#a87d4d"/>').join('') + '</g>',
+    grocery: () => '<rect x="60" y="62" width="10" height="26" fill="#3b3a38" opacity=".6"/>'
   };
-  const FLOOR = { diner: 'pChecker', pharmacy: 'pLino', laundromat: 'pTile', house: 'pPlank', autoshop: 'pConc', garage: 'pConc', warehouse: 'pConc', office: 'pCarpet' };
+  const FLOOR = { diner: 'pChecker', pharmacy: 'pLino', laundromat: 'pTile', house: 'pPlank', autoshop: 'pConc', garage: 'pConc', warehouse: 'pConc', office: 'pCarpet',
+    police: 'pTile', school: 'pPlank', church: 'pStone', hospital: 'pMint', bar: 'pPlank', grocery: 'pLino', safehouse: 'pPlank' };
+  const TERRAIN_FILL = { park: 'pGrass', lot: 'pLot', alley: 'pAlley', hall: 'pLino' };
+  const lootTag = kind => { const L = g.DZ_CONTENT && g.DZ_CONTENT.loot; return L ? (L[kind] || L.house).tag : ''; };
+  const TAGCOL = { Guns: '#6f8cff', Meds: '#e0607e', Tools: '#e8b13a', Fire: '#e8742c', Lures: '#7fcf8e', Mixed: '#c9bfae', Junk: '#8d8476', Safe: '#7fcf8e' };
 
   /* ---------- ground: streets, sidewalks, floors, roofs, furniture, labels ---------- */
   function ground(S) {
@@ -94,7 +134,7 @@
     // base fills
     cells.forEach((cell, i) => {
       const [r, c] = rc(i), x = c * U, y = r * U;
-      let fill = 'url(#pAsph)';
+      let fill = 'url(#' + (TERRAIN_FILL[cell.f] || 'pAsph') + ')';
       if (cell.t === 'room') { const b = bs[cell.b]; fill = b.opened ? 'url(#' + (FLOOR[b.kind] || 'pPlank') + ')' : 'url(#pGravel)'; }
       o += '<rect x="' + x + '" y="' + y + '" width="' + U + '" height="' + U + '" fill="' + fill + '"/>';
     });
@@ -102,6 +142,43 @@
     cells.forEach((cell, i) => {
       if (cell.t !== 'street') return;
       const [r, c] = rc(i), x = c * U, y = r * U;
+      if (cell.f === 'park') {
+        // grass with a tree or two and the odd bench
+        const nT = 1 + (hsh(i, 90) < 0.45 ? 1 : 0);
+        for (let k = 0; k < nT; k++) {
+          const tx = x + 22 + hsh(i, 91 + k) * 56, ty = y + 22 + hsh(i, 93 + k) * 56, tr = 15 + hsh(i, 95 + k) * 8;
+          o += '<circle cx="' + f(tx + 5) + '" cy="' + f(ty + 6) + '" r="' + f(tr) + '" fill="#000" opacity=".3"/><circle cx="' + f(tx) + '" cy="' + f(ty) + '" r="' + f(tr) + '" fill="#2d4a2a" stroke="#1c2e1a" stroke-width="2"/>' +
+            '<circle cx="' + f(tx - tr * 0.3) + '" cy="' + f(ty - tr * 0.3) + '" r="' + f(tr * 0.45) + '" fill="#3f6339"/>';
+        }
+        if (hsh(i, 97) < 0.3) o += '<rect x="' + f(x + 30) + '" y="' + f(y + 78) + '" width="40" height="8" rx="2" fill="#6b4a30" stroke="#2a1a0c" stroke-width="1.5"/>';
+        return;
+      }
+      if (cell.f === 'hall') {
+        // corridor: skirting shadow along walls, the odd gurney or chair, scuffs
+        for (const d of 'NESW') {
+          const n = nb(i, d);
+          if (n >= 0 && cells[n].f === 'hall') continue;
+          const R = { N: [x, y, U, 7], S: [x, y + U - 7, U, 7], W: [x, y, 7, U], E: [x + U - 7, y, 7, U] }[d];
+          o += '<rect x="' + R[0] + '" y="' + R[1] + '" width="' + R[2] + '" height="' + R[3] + '" fill="#000" opacity=".22"/>';
+        }
+        if (hsh(i, 70) < 0.3) { const gx = x + 18 + hsh(i, 71) * 40, gy = y + 30 + hsh(i, 72) * 30; o += '<g transform="rotate(' + f(hsh(i, 73) * 40 - 20) + ' ' + f(gx + 22) + ' ' + f(gy + 10) + ')"><rect x="' + f(gx) + '" y="' + f(gy) + '" width="46" height="20" rx="3" fill="#c9cfd2" stroke="#3a4045" stroke-width="2"/><rect x="' + f(gx + 3) + '" y="' + f(gy + 3) + '" width="14" height="14" rx="2" fill="#e9eef0"/><circle cx="' + f(gx + 4) + '" cy="' + f(gy + 22) + '" r="2.5" fill="#222"/><circle cx="' + f(gx + 42) + '" cy="' + f(gy + 22) + '" r="2.5" fill="#222"/></g>'; }
+        else if (hsh(i, 74) < 0.25) { const cx = x + 25 + hsh(i, 75) * 50, cy = y + 25 + hsh(i, 76) * 50; o += '<rect x="' + f(cx) + '" y="' + f(cy) + '" width="14" height="14" rx="2" fill="#5a6a72" stroke="#22292d" stroke-width="2" transform="rotate(' + f(hsh(i, 77) * 90) + ' ' + f(cx + 7) + ' ' + f(cy + 7) + ')"/>'; }
+        if (hsh(i, 3) < 0.25) { const cx = x + 25 + hsh(i, 9) * 50, cy = y + 25 + hsh(i, 11) * 50; o += '<ellipse cx="' + f(cx) + '" cy="' + f(cy) + '" rx="10" ry="6" fill="#4d1511" opacity=".6"/><path d="M' + f(cx + 8) + ' ' + f(cy + 2) + 'l18 6" stroke="#4d1511" stroke-width="3" opacity=".5" stroke-linecap="round"/>'; }
+        return;
+      }
+      if (cell.f === 'lot') {
+        // parking bays and the odd abandoned car
+        const vert = hsh(i, 80) < 0.5;
+        for (let k = 1; k < 4; k++) o += vert ? '<line x1="' + (x + k * 25) + '" y1="' + (y + 6) + '" x2="' + (x + k * 25) + '" y2="' + (y + 40) + '" stroke="#d8d2c4" stroke-opacity=".55" stroke-width="2.5"/>'
+          : '<line x1="' + (x + 6) + '" y1="' + (y + k * 25) + '" x2="' + (x + 40) + '" y2="' + (y + k * 25) + '" stroke="#d8d2c4" stroke-opacity=".55" stroke-width="2.5"/>';
+        if (hsh(i, 81) < 0.35) {
+          const col = ['#5c6e7c', '#7a3d33', '#c9a64a', '#4f6b4f', '#8a8a8a'][Math.floor(hsh(i, 82) * 5)];
+          o += vert ? '<g transform="translate(' + (x + 27) + ' ' + (y + 46) + ')"><rect width="22" height="44" rx="6" fill="' + col + '" stroke="#14110e" stroke-width="2"/><rect x="3" y="8" width="16" height="9" rx="2" fill="#26323a"/><rect x="3" y="30" width="16" height="7" rx="2" fill="#26323a"/></g>'
+            : '<g transform="translate(' + (x + 46) + ' ' + (y + 27) + ')"><rect width="44" height="22" rx="6" fill="' + col + '" stroke="#14110e" stroke-width="2"/><rect x="8" y="3" width="9" height="16" rx="2" fill="#26323a"/><rect x="30" y="3" width="7" height="16" rx="2" fill="#26323a"/></g>';
+        }
+        return;
+      }
+      if (cell.f === 'alley' && hsh(i, 84) < 0.4) o += '<rect x="' + f(x + 58) + '" y="' + f(y + 14) + '" width="28" height="18" rx="2" fill="#2f4a3a" stroke="#14110e" stroke-width="2"/><path d="M' + f(x + 58) + ' ' + f(y + 20) + 'h28" stroke="#1d2e24" stroke-width="2"/>';
       for (const d of 'NESW') {
         const n = nb(i, d);
         if (n < 0 || cells[n].t !== 'room') continue;
@@ -120,11 +197,28 @@
       if (hsh(i, 3) < 0.16) { const cx = x + 25 + hsh(i, 9) * 50, cy = y + 25 + hsh(i, 11) * 50; o += '<ellipse cx="' + f(cx) + '" cy="' + f(cy) + '" rx="9" ry="6" fill="#4d1511" opacity=".75"/><circle cx="' + f(cx + 10) + '" cy="' + f(cy + 5) + '" r="2.5" fill="#4d1511" opacity=".75"/><circle cx="' + f(cx - 8) + '" cy="' + f(cy - 6) + '" r="1.8" fill="#4d1511" opacity=".7"/>'; }
       if (hsh(i, 4) < 0.4) { const cx = x + 18 + hsh(i, 12) * 64, cy = y + 18 + hsh(i, 13) * 64; o += '<rect x="' + f(cx) + '" y="' + f(cy) + '" width="8" height="6" fill="#8d8476" opacity=".55" transform="rotate(' + f(hsh(i, 14) * 90) + ' ' + f(cx) + ' ' + f(cy) + ')"/>'; }
     });
-    // lane lines on two-wide roads, zone seams on streets
+    // single-lane roads: dashed yellow centre line along straight stretches
+    const isRoad = i => i >= 0 && cells[i].t === 'street' && !cells[i].f;
+    const roadOrEdge = i => i < 0 || isRoad(i);
+    cells.forEach((cell, a) => {
+      if (!isRoad(a)) return;
+      const [r, c] = rc(a), x = c * U, y = r * U;
+      const N = nb(a, 'N'), S2 = nb(a, 'S'), E = nb(a, 'E'), W = nb(a, 'W');
+      if (roadOrEdge(E) && roadOrEdge(W) && !isRoad(N) && !isRoad(S2) && (isRoad(E) || isRoad(W)))
+        o += '<line x1="' + x + '" y1="' + (y + 50) + '" x2="' + (x + U) + '" y2="' + (y + 50) + '" stroke="#c9a43a" stroke-opacity=".75" stroke-width="3.5" stroke-dasharray="18 14"/>';
+      if (roadOrEdge(N) && roadOrEdge(S2) && !isRoad(E) && !isRoad(W) && (isRoad(N) || isRoad(S2)))
+        o += '<line x1="' + (x + 50) + '" y1="' + y + '" x2="' + (x + 50) + '" y2="' + (y + U) + '" stroke="#c9a43a" stroke-opacity=".75" stroke-width="3.5" stroke-dasharray="18 14"/>';
+    });
+    // lane lines on two-wide roads (legacy 4×4 blocks), zone seams on streets
     cells.forEach((cell, a) => {
       if (cell.t !== 'street') return;
       const [r, c] = rc(a), x = c * U, y = r * U;
-      const s = nb(a, 'S'), e = nb(a, 'E');
+      const s = nb(a, 'S'), e = nb(a, 'E'), hallSeam = n => cell.f === 'hall' && n >= 0 && cells[n].f === 'hall';
+      if (cell.f === 'hall') {
+        if (hallSeam(s)) o += '<line x1="' + (x + 6) + '" y1="' + (y + U) + '" x2="' + (x + U - 6) + '" y2="' + (y + U) + '" stroke="#000" stroke-opacity=".25" stroke-width="1.5" stroke-dasharray="3 7"/>';
+        if (hallSeam(e)) o += '<line x1="' + (x + U) + '" y1="' + (y + 6) + '" x2="' + (x + U) + '" y2="' + (y + U - 6) + '" stroke="#000" stroke-opacity=".25" stroke-width="1.5" stroke-dasharray="3 7"/>';
+        return;
+      }
       if (isStreet(s)) {
         o += '<line x1="' + (x + 6) + '" y1="' + (y + U) + '" x2="' + (x + U - 6) + '" y2="' + (y + U) + '" stroke="#ffffff" stroke-opacity=".12" stroke-width="1.5" stroke-dasharray="3 7"/>';
         if (!isStreet(nb(a, 'N')) && !isStreet(nb(s, 'S')) && (isStreet(nb(a, 'E')) || isStreet(nb(a, 'W'))))
@@ -173,6 +267,12 @@
         });
       }
     });
+    // rooms already searched: dimmed, with an emptied box
+    cells.forEach((cell, i) => {
+      if (cell.t !== 'room' || !cell.looted) return;
+      const [r, c] = rc(i), x = c * U, y = r * U;
+      o += '<rect x="' + x + '" y="' + y + '" width="' + U + '" height="' + U + '" fill="#000" opacity=".28"/>' + emptied(x + U - 34, y + U - 30);
+    });
     // building names
     for (const id in bs) {
       const b = bs[id], rcs = b.zones.map(rc);
@@ -184,10 +284,10 @@
         const fs = Math.max(13, Math.min(34, span / (name.length * 0.7)));
         o += '<g transform="translate(' + cx + ' ' + cy + ')' + (vert ? ' rotate(-90)' : '') + '" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="#14110e" stroke-linejoin="round">' +
           '<text y="' + f(fs * 0.25) + '" font-size="' + f(fs) + '" fill="#efe3cb" stroke-width="5" letter-spacing="1.5">' + name + '</text>' +
-          '<text y="' + f(fs * 0.25 + 17) + '" font-size="12" fill="#d6392a" stroke-width="4" letter-spacing="2">SEALED</text></g>';
+          '<text y="' + f(fs * 0.25 + 17) + '" font-size="13" stroke-width="4" letter-spacing="2" fill="' + (TAGCOL[lootTag(b.kind)] || '#c9bfae') + '">' + lootTag(b.kind).toUpperCase() + '</text></g>';
       } else {
-        const tw = name.length * 7.2 + 12;
-        o += '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c0 * U + 4) + '" y="' + (r0 * U + 4) + '" width="' + f(tw) + '" height="17" rx="3" fill="#120e0c" opacity=".75"/><text x="' + (c0 * U + 10) + '" y="' + (r0 * U + 17) + '" font-size="13" fill="#e9dcc3">' + name + '</text></g>';
+        const tag = lootTag(b.kind).toUpperCase(), tw = (name.length + tag.length + 3) * 7.2 + 12;
+        o += '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c0 * U + 4) + '" y="' + (r0 * U + 4) + '" width="' + f(tw) + '" height="17" rx="3" fill="#120e0c" opacity=".75"/><text x="' + (c0 * U + 10) + '" y="' + (r0 * U + 17) + '" font-size="13" fill="#e9dcc3">' + name + '<tspan fill="' + (TAGCOL[lootTag(b.kind)] || '#c9bfae') + '"> \u00b7 ' + tag + '</tspan></text></g>';
       }
     }
     return o;
@@ -220,7 +320,12 @@
         const [ax, ay] = p(0.2), [bx, by] = p(0.8);
         o += wallSeg(x1, y1, ax, ay) + wallSeg(bx, by, x2, y2);
         const intoB = S.map.cells[b].t === 'room' ? 1 : -1;
-        if (e === 'door') {
+        if (e === 'door' && DZ.doorLocked && DZ.doorLocked(S, DZ.ek(a, b))) {
+          // locked: steel shutter with a padlock
+          const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+          o += (vert ? '<rect x="' + (x1 - 5.5) + '" y="' + ay + '" width="11" height="' + (by - ay) + '" fill="#5d6670" stroke="#1b2026" stroke-width="2"/>'
+            : '<rect x="' + ax + '" y="' + (y1 - 5.5) + '" width="' + (bx - ax) + '" height="11" fill="#5d6670" stroke="#1b2026" stroke-width="2"/>') + lock(mx, my);
+        } else if (e === 'door') {
           o += vert ? '<rect x="' + (x1 - 4.5) + '" y="' + ay + '" width="9" height="' + (by - ay) + '" fill="#9a5c2b" stroke="#2e170a" stroke-width="2"/><path d="M' + x1 + ' ' + (ay + 6) + 'V' + (by - 6) + '" stroke="#b77840" stroke-width="1.5"/><circle cx="' + x1 + '" cy="' + (by - 12) + '" r="2.6" fill="#e2c37a"/>'
             : '<rect x="' + ax + '" y="' + (y1 - 4.5) + '" width="' + (bx - ax) + '" height="9" fill="#9a5c2b" stroke="#2e170a" stroke-width="2"/><path d="M' + (ax + 6) + ' ' + y1 + 'H' + (bx - 6) + '" stroke="#b77840" stroke-width="1.5"/><circle cx="' + (bx - 12) + '" cy="' + y1 + '" r="2.6" fill="#e2c37a"/>';
         } else {
@@ -236,6 +341,16 @@
       }
     }
     return o;
+  }
+
+  function lock(x, y) {
+    return '<g transform="translate(' + (x - 9) + ' ' + (y - 11) + ')"><path d="M4 9V6a5 5 0 0 1 10 0v3" fill="none" stroke="#e9dcc3" stroke-width="2.6"/><rect x="1" y="8.5" width="16" height="13" rx="2.5" fill="#4f8cff" stroke="#0c1a33" stroke-width="2"/><circle cx="9" cy="14" r="2" fill="#0c1a33"/></g>';
+  }
+  const OBJ_STYLE = { key: ['#4f8cff', '#0c1a33', 'KEYCARD'], stash: ['#7fcf8e', '#0e2a14', 'STASH'], survivor: ['#f2f2f2', '#2a2a2a', 'SURVIVOR'] };
+  function objIcon(type, x, y) {
+    if (type === 'key') return '<g transform="translate(' + x + ' ' + y + ')"><circle cx="15" cy="15" r="24" fill="#4f8cff" opacity=".22"/><rect x="2" y="5" width="26" height="19" rx="3" fill="#4f8cff" stroke="#0c1a33" stroke-width="2.5" transform="rotate(-12 15 15)"/><rect x="5" y="10" width="8" height="6" rx="1" fill="#e8c35a" transform="rotate(-12 15 15)"/><path d="M16 11h9M16 15h7" stroke="#0c1a33" stroke-width="2" transform="rotate(-12 15 15)"/></g>';
+    if (type === 'stash') return '<g transform="translate(' + x + ' ' + y + ')"><circle cx="15" cy="15" r="24" fill="#7fcf8e" opacity=".2"/><rect x="2" y="3" width="26" height="25" rx="2" fill="#3f6b48" stroke="#0e2a14" stroke-width="2.5"/><path d="M15 3v25" stroke="#0e2a14" stroke-width="2"/><path d="M6 8h5M6 12h5M19 8h5M19 12h5" stroke="#9fd8a9" stroke-width="1.6"/><circle cx="12.5" cy="18" r="1.6" fill="#e8c35a"/><circle cx="17.5" cy="18" r="1.6" fill="#e8c35a"/></g>';
+    return '<g transform="translate(' + x + ' ' + y + ')"><circle cx="15" cy="15" r="24" fill="#fff" opacity=".16"/><circle cx="15" cy="15" r="15" fill="#2a2a2a" stroke="#f2f2f2" stroke-width="2.5"/><circle cx="15" cy="10.5" r="4.2" fill="#f2f2f2"/><path d="M7 24c1-5 4-7 8-7s7 2 8 7" fill="#f2f2f2"/><text x="15" y="-4" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#ff6a5a">SOS</text></g>';
   }
 
   /* ---------- markers: crates, breaches, exit, racket ---------- */
@@ -276,8 +391,13 @@
     const { rc } = geo(S);
     let o = '';
     S.breaches.forEach(b => { const [r, c] = rc(b.cell); o += breach(b.cell, c * U, r * U, b.active); });
-    o += exit(S, S.exit);
+    if (S.exit >= 0) o += exit(S, S.exit);
     S.crates.forEach(cr => { if (!cr.taken) { const [r, c] = rc(cr.cell); o += crate(c * U + 64, r * U + 6) + '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c * U + 56) + '" y="' + (r * U + 39) + '" width="46" height="15" rx="3" fill="#e8b13a"/><text x="' + (c * U + 79) + '" y="' + (r * U + 50.5) + '" text-anchor="middle" font-size="11" fill="#2a1d06" letter-spacing="1">CRATE</text></g>'; } });
+    (S.objs || []).forEach(ob => {
+      if (ob.done) return;
+      const [r, c] = rc(ob.cell), st = OBJ_STYLE[ob.type] || OBJ_STYLE.stash, lab = st[2], wd = lab.length * 7 + 10;
+      o += objIcon(ob.type, c * U + 64, r * U + 6) + '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c * U + 96 - wd) + '" y="' + (r * U + 39) + '" width="' + wd + '" height="15" rx="3" fill="' + st[0] + '"/><text x="' + (c * U + 96 - wd / 2) + '" y="' + (r * U + 50.5) + '" text-anchor="middle" font-size="11" fill="' + st[1] + '" letter-spacing="1">' + lab + '</text></g>';
+    });
     const bodies = S.bodies || S.scav.filter(x => x.dead).map(x => ({ sid: x.id, name: x.name, cell: x.cell, items: [] }));
     bodies.forEach(b => { const [r, c] = rc(b.cell); o += body(b, (S.scav.find(x => x.id === b.sid) || {}).color || '#888', c * U + 70, r * U + 70); });
     for (const k in S.racket) {
@@ -308,7 +428,7 @@
     ponytail: (k) => '<path d="M12.5 17c0-6.5 3.5-10 7.5-10s7.5 3.5 7.5 10c-2-4-6-5-7.5-5s-5.5 1-7.5 5z" fill="' + k.hair + '"/><path d="M27 12c4 2 5 7 3 11" stroke="' + k.hair + '" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M13 12.5q7-4 14 0" stroke="#7fcf8e" stroke-width="1.8" fill="none"/>'
   };
   function portrait(sc) {
-    const r = DZ_CONTENT.roster.find(x => x.id === sc.id) || {};
+    const r = DZ_CONTENT.roster.find(x => x.id === sc.id) || (DZ_CONTENT.npcs || {})[sc.id] || {};
     const k = r.look || { skin: '#c99a76', hair: '#3a2a20', style: 'long' };
     const col = sc.color || r.color;
     const back = k.style === 'long' ? HAIR.long(k) : '';
@@ -321,14 +441,24 @@
       '</g><circle cx="20" cy="20" r="18.4" fill="none" stroke="' + col + '" stroke-width="2.6"/></svg>';
   }
 
+  function emptied(x, y) {
+    return '<g transform="translate(' + x + ' ' + y + ')" opacity=".85"><path d="M2 8h22v14H2z" fill="#4a3a2a" stroke="#1a120b" stroke-width="2"/><path d="M2 8l-2 -7h14l10 7" fill="#6b5338" stroke="#1a120b" stroke-width="2" stroke-linejoin="round"/><path d="M7 15h12" stroke="#1a120b" stroke-width="2"/></g>';
+  }
+
   /* ---------- map key ---------- */
   function keyItem(kind) {
     const vb = '0 0 100 100';
     const wrap = inner => '<svg viewBox="' + vb + '" aria-hidden="true">' + inner + '</svg>';
     switch (kind) {
       case 'roof': return wrap('<rect width="100" height="100" fill="url(#pGravel)"/><rect width="100" height="10" fill="#47413b"/><rect x="34" y="34" width="32" height="26" rx="2" fill="#62666a" stroke="#26282a" stroke-width="2"/><circle cx="46" cy="47" r="8" fill="#3a3d40"/>');
+      case 'hall': return wrap('<rect width="100" height="100" fill="url(#pLino)"/><rect width="100" height="8" fill="#000" opacity=".22"/><rect y="92" width="100" height="8" fill="#000" opacity=".22"/><rect x="0" y="0" width="100" height="5" fill="#1a1411"/><rect x="0" y="95" width="100" height="5" fill="#1a1411"/><rect x="24" y="38" width="46" height="20" rx="3" fill="#c9cfd2" stroke="#3a4045" stroke-width="2"/>');
+      case 'looted': return wrap('<rect width="100" height="100" fill="url(#pChecker)"/><rect width="100" height="100" fill="#000" opacity=".3"/><g transform="translate(26 30) scale(1.9)">' + emptied(0, 0).replace('opacity=".85"', '') + '</g>');
       case 'floor': return wrap('<rect width="100" height="100" fill="url(#pChecker)"/><g>' + PIECES.diner[0]() + '</g>');
       case 'street': return wrap('<rect width="100" height="100" fill="url(#pAsph)"/><rect width="100" height="16" fill="url(#pWalk)"/><line x1="0" y1="16" x2="100" y2="16" stroke="#8a847a" stroke-width="3"/>');
+      case 'key': return wrap('<rect width="100" height="100" fill="#2b2420"/>' + objIcon('key', 35, 30).replace('translate(', 'translate(') );
+      case 'stash': return wrap('<rect width="100" height="100" fill="#2b2420"/>' + objIcon('stash', 35, 32));
+      case 'survivor': return wrap('<rect width="100" height="100" fill="#2b2420"/>' + objIcon('survivor', 35, 38));
+      case 'locked': return wrap('<rect width="100" height="100" fill="#2b2420"/><rect x="0" y="45" width="22" height="10" fill="#1a1411"/><rect x="78" y="45" width="22" height="10" fill="#1a1411"/><rect x="20" y="44" width="60" height="12" fill="#5d6670" stroke="#1b2026" stroke-width="2"/>' + lock(50, 50));
       case 'door': return wrap('<rect width="100" height="100" fill="#2b2420"/><rect x="0" y="45" width="22" height="10" fill="#1a1411"/><rect x="78" y="45" width="22" height="10" fill="#1a1411"/><rect x="20" y="45" width="60" height="10" fill="#9a5c2b" stroke="#2e170a" stroke-width="2"/><circle cx="68" cy="50" r="3" fill="#e2c37a"/>');
       case 'doorOpen': return wrap('<rect width="100" height="100" fill="#2b2420"/><rect x="0" y="45" width="22" height="10" fill="#1a1411"/><rect x="78" y="45" width="22" height="10" fill="#1a1411"/><path d="M22 95A55 55 0 0 0 78 50" fill="none" stroke="#c0702f" stroke-opacity=".6" stroke-width="3" stroke-dasharray="5 5"/><rect x="18" y="45" width="8" height="52" fill="#9a5c2b" stroke="#2e170a" stroke-width="2"/>');
       case 'crate': return wrap(crate(20, 20, 2));

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dead Zone</title>
-<meta name="claude:search" content="Dead Zone is a cooperative, tile-based zombie survival board game played in the browser, in the spirit of Zombicide. Players control a squad of scavengers on a grid of city streets and buildings, spending actions to move, open doors, scavenge gear and fight the Hollow while rising Heat makes the surges stronger. It plays solo or hotseat with several players sharing one screen, on an illustrated night-time city map with rooftops, furnished interiors, portrait tokens and lit pools around the survivors.">
+<meta name="claude:search" content="Dead Zone is a cooperative, tile-based zombie survival board game played in the browser, in the spirit of Zombicide. Players control a squad of scavengers on a grid of city streets and buildings, spending actions to move, open doors, scavenge gear and fight the Hollow while rising Heat makes the surges stronger. It plays solo or hotseat with several players sharing one screen, on an illustrated night-time city map, built from modular tiles in a map editor, with rooftops, furnished interiors, portrait tokens and lit pools around the survivors.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=Rubik+Dirt&display=swap" rel="stylesheet">
@@ -46,6 +46,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
   <div class="sp"></div>
   <nav>
     <button id="bUndo" title="Undo (U)">Undo</button>
+    <button id="bEdit">Op editor</button>
     <button id="bRules">Rules</button>
     <button id="bNew">New game</button>
   </nav>
@@ -55,7 +56,10 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 .game{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:18px;padding:18px;max-width:1440px;margin:0 auto;align-items:start}
 @media(max-width:980px){.game{grid-template-columns:minmax(0,1fr);padding:10px}}
 .boardwrap{position:relative}
-#board{position:relative;width:100%;max-width:min(880px,calc(100vh - 140px));margin:0 auto;aspect-ratio:1;border:8px solid #0b0908;border-radius:6px;background:#0b0908;box-shadow:0 0 0 1px #3b3029,0 18px 50px #000a;user-select:none;-webkit-user-select:none;cursor:default}
+.zoombar{display:flex;gap:6px;justify-content:flex-end;margin:0 0 6px}
+.zoombar button{min-height:36px;min-width:44px;padding:0 10px}
+.boardscroll{overflow:auto;max-height:calc(100vh - 120px);border-radius:8px}
+#board{position:relative;width:100%;margin:0 auto;aspect-ratio:1;border:8px solid #0b0908;border-radius:6px;background:#0b0908;box-shadow:0 0 0 1px #3b3029,0 18px 50px #000a;user-select:none;-webkit-user-select:none;cursor:default}
 #map{position:absolute;inset:0;width:100%;height:100%;display:block}
 #map .tgt{cursor:pointer}
 #map .pulse{animation:pulse .9s infinite alternate}
@@ -121,11 +125,14 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 </style>
 <main class="game">
   <section class="boardwrap">
+    <div class="zoombar" aria-label="Map zoom"><button id="zOut" title="Zoom out">−</button><button id="zFit" title="Fit the whole map">Fit</button><button id="zIn" title="Zoom in">+</button></div>
+    <div class="boardscroll" id="boardScroll">
     <div id="board" aria-label="Game board">
       <svg id="map" xmlns="http://www.w3.org/2000/svg"></svg>
       <div id="tokens"></div>
       <div id="labels"></div>
       <div class="banner" id="banner"></div>
+    </div>
     </div>
     <div class="dice" id="dice">Dice rolls show here.</div>
     <div class="mapkey" id="mapkey"></div>
@@ -202,7 +209,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 .steps small{display:block;color:var(--mute);font-size:13px;margin-top:5px;line-height:1.35}
 .crates{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
 .crt{min-height:40px;font-size:15px;padding:0 11px}
-.crt.got{color:#a9d494;border-color:#4d6b42}
+.crt.got{color:#a9d494;border-color:#4d6b42}.crt.lost{color:#ff8d7a;border-color:#6b2f26;text-decoration:line-through}.crt i{font-style:normal;color:var(--mute);font-size:13px;margin-left:4px}.bonus{margin-top:12px;padding:10px 12px;border:1px dashed #5a4b3c;border-radius:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}.bonus>b{font:700 17px 'Barlow Condensed',sans-serif;letter-spacing:.5px}.bonus .cnt{margin-left:auto;color:#e8b13a;font-weight:700}.bonus small{flex-basis:100%;color:var(--mute)}.bonus .crt{text-align:left;width:100%}
 #log{max-height:300px;overflow:auto;font-size:14px;line-height:1.4;padding-right:4px}
 #log p{margin:0 0 5px;color:#cfc3b2}
 #log .round{color:var(--bone);font-weight:600;border-top:1px solid var(--line);padding-top:6px;margin-top:8px}
@@ -245,9 +252,103 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 #toast{position:fixed;left:50%;bottom:24px;translate:-50% 0;z-index:60;background:#0e0b0a;border:1px solid var(--blood);color:var(--ink);padding:10px 18px;border-radius:10px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:90vw}
 #toast.show{opacity:1}
 </style>
+<section id="editor" aria-label="Op editor"></section>
+
+<style>
+#editor{display:none}
+body.editing main.game{display:none}
+body.editing #editor{display:block}
+body.editing .top .stat{display:none}
+.ed2{display:grid;grid-template-columns:270px minmax(0,1fr) 360px;gap:16px;padding:16px;max-width:1800px;margin:0 auto;align-items:start}
+@media(max-width:1250px){.ed2{grid-template-columns:240px minmax(0,1fr)}.ed2 .edpanel{grid-column:1/-1}}
+@media(max-width:760px){.ed2{grid-template-columns:minmax(0,1fr);padding:10px}}
+.tray{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;position:sticky;top:10px;max-height:calc(100vh - 20px);display:flex;flex-direction:column;gap:8px}
+.trayhead h2{font:700 22px "Barlow Condensed";margin:0}
+.trayhead small{color:var(--mute);font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chips button{min-height:32px;font-size:13px;padding:0 8px;border-radius:16px}
+.tlist{overflow:auto;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-right:4px}
+@media(max-width:760px){.tray{position:static;max-height:none}.tlist{grid-template-columns:repeat(auto-fill,minmax(120px,1fr));max-height:320px}}
+.tc{position:relative;display:flex;flex-direction:column;gap:4px;padding:5px;background:#1a1411;border:1px solid var(--line);border-radius:8px;cursor:grab;font:600 13px/1.2 Barlow;color:var(--ink);text-align:left}
+.tc:hover{border-color:#6a5848}
+.tc.on{border-color:var(--ok);box-shadow:inset 0 0 0 2px var(--ok)}
+.tc svg{width:100%;aspect-ratio:1;display:block;border-radius:4px;background:#0b0908}
+.tc b{color:var(--ok)}
+.tc small{display:block;color:var(--mute);font-weight:500;font-size:11px}
+.tc.new{align-items:center;justify-content:center;min-height:120px;font:700 34px "Barlow Condensed";color:var(--ok);border-style:dashed;cursor:pointer}
+.tc.new span{font:600 14px Barlow;color:var(--ink)}
+.tc .mini{position:absolute;top:8px;right:8px;min-height:28px;width:28px;padding:0;font-size:14px;border-radius:6px}
+.edcanvas{min-width:0}
+.edbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.edbar input{flex:1 1 200px;font:700 20px "Barlow Condensed"}
+.szc{display:inline-flex;align-items:center;gap:4px;color:var(--mute);font-size:14px}
+.szc button{min-height:36px;min-width:36px;padding:0;font-size:18px}
+.szc b{min-width:18px;text-align:center;color:var(--ink);font:700 18px "Barlow Condensed"}
+.edscroll{overflow:auto;max-height:calc(100vh - 170px);border-radius:8px}
+.edboard{position:relative;margin:0 auto;border:8px solid #0b0908;border-radius:6px;background:#0b0908}
+.edboard svg{display:block;width:100%;height:100%}
+.edboard .pulse{animation:pulse .9s infinite alternate}
+.edboard.marking{cursor:crosshair}
+.slots{position:absolute;inset:0}
+.slots.off{pointer-events:none}
+.slots.off .eslot{border-color:transparent}.slots.off .tag,.slots.off .plus{display:none}
+.eslot{position:absolute;border:3px solid transparent;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.eslot:hover{border-color:#f2c14e88;background:#f2c14e0d}
+.eslot.empty{background:#0b0908aa}
+.eslot.empty:hover{background:#f2c14e1a}
+.eslot.sel{border-color:#fff;box-shadow:inset 0 0 0 2px #000,0 0 18px #fff6}
+.eslot.over{border-color:var(--ok);background:#f2c14e33}
+.eslot .plus{font:600 clamp(11px,1.4vw,15px) Barlow;color:#f2c14e;text-align:center;padding:8px;pointer-events:none}
+.eslot .tag{position:absolute;left:6px;bottom:6px;font:700 12px/18px "Barlow Condensed";background:#120e0ce0;color:#f2c14e;padding:0 6px;border-radius:4px;pointer-events:none;max-width:calc(100% - 12px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.eslot .sbar{position:absolute;top:6px;right:6px;display:flex;gap:4px}
+.eslot .sbar button{min-height:36px;min-width:36px;padding:0;font-size:18px;background:#120e0cee}
+.esteps{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.esteps button{display:flex;flex-direction:column;align-items:center;gap:2px;min-height:54px;font-size:14px;line-height:1.1;padding:4px}
+.esteps button b{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#3a302a;font-size:13px}
+.esteps button.on b{background:var(--ok);color:#140f0c}
+.edpanel .box{margin-top:10px}
+.howto{margin:0 0 6px;padding-left:20px;font-size:14px;line-height:1.45;color:#d9cdbb}
+.val{margin:0;padding-left:18px;font-size:14px;line-height:1.4}
+.val.err{color:#ff8a78}.val.warn{color:#f0c06a;margin-top:4px}.val.ok{color:#a9d494;padding:0;font-weight:600}
+.side label{display:flex;flex-direction:column;gap:4px;margin:8px 0;font-weight:600;font-size:14px;color:var(--mute)}
+.side label small{font-weight:400}
+.side label.chk{flex-direction:row;align-items:center;gap:8px;color:var(--ink)}
+.side label.chk input{width:20px;height:20px;min-height:0;accent-color:var(--blood)}
+.side textarea,.dbox textarea{font:15px/1.4 Barlow,sans-serif;color:var(--ink);background:#1a1411;border:1px solid var(--line);border-radius:8px;padding:8px 10px;resize:vertical;width:100%}
+.tools{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px}
+.tools button{min-height:44px;font-size:15px;line-height:1.1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.tools button i{font-style:normal;font-size:16px}
+.mk-start{color:#5ec8d8}.mk-exit{color:#efe3cb}.mk-crate{color:#e8b13a}.mk-breach{color:#ff5a44}.mk-erase{color:var(--mute)}.mk-key,.mk-lock{color:#4f8cff}.mk-stash{color:#7fcf8e}.mk-survivor{color:#f2f2f2}
+.selbox{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.oplist{display:flex;flex-direction:column;gap:6px}
+.oprow{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px}
+.oprow.cur{border-color:var(--ok)}
+.oprow span{flex:1}.oprow small{display:block;color:var(--mute);font-size:12px}
+.oprow button{min-height:38px;font-size:14px}
+.design{position:fixed;inset:0;z-index:40;background:#070504cc;display:grid;place-items:center;padding:16px;overflow:auto}
+.design[hidden]{display:none}
+.dbox{background:var(--panel);border:1px solid var(--line);border-top:4px solid var(--ok);border-radius:12px;padding:18px;width:min(760px,100%);max-height:calc(100vh - 32px);overflow:auto}
+.dbox h2{font:700 28px "Barlow Condensed";margin:0}
+.dbox label{display:flex;flex-direction:column;gap:4px;margin:8px 0;font-weight:600;font-size:14px;color:var(--mute)}
+.designer{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start;margin:10px 0}
+@media(max-width:600px){.designer{grid-template-columns:1fr}}
+.dgrid{position:relative;display:grid;aspect-ratio:1;border:3px solid #0b0908;border-radius:4px}
+.dc{min-height:0;border-radius:0;border:1px solid #0b0908;padding:0;font:700 18px "Barlow Condensed";color:#120e0c}
+.tr-road{background:#4a4640}.tr-park{background:#4f6b45}.tr-lot{background:#5b5852;background-image:repeating-linear-gradient(90deg,transparent 0 10px,#cfc8bb55 10px 12px)}.tr-alley{background:#34302c}.tr-hall{background:#b9b3a3;background-image:repeating-linear-gradient(0deg,transparent 0 9px,#00000018 9px 10px)}
+.rm-a{background:#c9925a}.rm-b{background:#7fa6c9}.rm-c{background:#a9c97f}.rm-d{background:#c98fb5}.rm-e{background:#d9c46a}.rm-f{background:#8fc9c0}
+.sw{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:4px;margin-right:6px;vertical-align:middle;font:700 13px "Barlow Condensed";color:#120e0c}
+.tools button .sw{margin:0 0 2px}
+.dd{position:absolute;transform:translate(-50%,-50%);min-height:0;padding:0;border-radius:3px;background:#2b2420;border:1px dashed #8a7a6a;opacity:.7;z-index:2}
+.dd.v{width:12px;height:13%}.dd.h{height:12px;width:13%}
+.dd.on{background:#c0702f;border:2px solid #2e170a;opacity:1}
+.dd:hover{opacity:1;border-color:#f09a4a}
+.dprev svg{width:100%;aspect-ratio:1;display:block;border:3px solid #0b0908;border-radius:4px}
+</style>
+
 <div id="modal" role="dialog" aria-modal="true"><div class="mbox" id="mbox"></div></div>
 <div id="toast" role="status"></div>
 
+<svg id="artDefs" width="0" height="0" style="position:absolute" aria-hidden="true"></svg>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
     <clipPath id="clipTok"><circle cx="20" cy="20" r="18"/></clipPath>
@@ -308,6 +409,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 <script src="content.js"></script>
 <script src="engine.js"></script>
 <script src="art.js"></script>
+<script src="editor.js"></script>
 <script src="ui.js"></script>
 </body>
 </html>

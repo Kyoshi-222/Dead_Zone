@@ -1,4 +1,4 @@
-/* Dead Zone — rules engine v0.9.0
+/* Dead Zone — rules engine v0.13.0
    Pure game logic: no DOM. Game state is plain JSON; every change goes through
    DZ.apply(state, action) or DZ.hollowStep(state). Dice come from a seeded RNG stored
    in the state, so a saved state replays identically (undo can't be used to re-roll),
@@ -40,20 +40,33 @@
     return { grid, doors };
   }
 
+  /* Tile lookup: the op's own custom tiles first, then the tile library, then the retired 5×5 tiles and original blocks. */
+  function tileDef(op, key) { return (op.customBlocks && op.customBlocks[key]) || K().tiles[key] || (K().oldTiles || {})[key] || K().blocks[key]; }
+  function tileSizeOf(op) {
+    if (op.tileSize) return op.tileSize;
+    const first = op.blocks[0] && tileDef(op, op.blocks[0].block);
+    return first ? first.grid.length : 5;
+  }
+  const TERRAIN = { ',': 'park', ':': 'lot', '-': 'alley', '_': 'hall' };
+
   function buildMap(op) {
-    const B = 4;
+    const B = tileSizeOf(op);
     let maxR = 0, maxC = 0;
     op.blocks.forEach(p => { maxR = Math.max(maxR, p.at[0]); maxC = Math.max(maxC, p.at[1]); });
-    const h = (maxR + 1) * B, w = (maxC + 1) * B;
+    // op.size = [blockRows, blockCols] fixes the map size (editor maps can have empty block slots: open street).
+    const h = (op.size ? op.size[0] : maxR + 1) * B, w = (op.size ? op.size[1] : maxC + 1) * B;
     const cells = new Array(w * h).fill(null).map(() => ({ t: 'street' }));
     const doors = {}, buildings = {};
     op.blocks.forEach((p, i) => {
-      const def = K().blocks[p.block];
+      // Ops made in the editor carry their own block designs in op.customBlocks.
+      const def = tileDef(op, p.block);
+      if (!def || def.grid.length !== B || p.at[0] * B >= h || p.at[1] * B >= w) return;
       const { grid, doors: ds } = rotBlock(def, p.rot);
       for (let r = 0; r < B; r++) for (let c = 0; c < B; c++) {
         const ch = grid[r][c];
         const id = (p.at[0] * B + r) * w + (p.at[1] * B + c);
         if (ch === '.') cells[id] = { t: 'street' };
+        else if (TERRAIN[ch]) cells[id] = { t: 'street', f: TERRAIN[ch] };
         else {
           const bid = i + ch;
           cells[id] = { t: 'room', b: bid };
@@ -68,14 +81,17 @@
         doors[ek(R * w + Cc, R2 * w + C2)] = { open: false };
       });
     });
-    return { w, h, cells, doors, buildings };
+    // Interior tiles put a door on every hall that reaches a tile edge. Where two halls meet, it's just an open corridor.
+    for (const k in doors) { const [a, b] = k.split('-').map(Number); if (cells[a].f === 'hall' && cells[b].f === 'hall') delete doors[k]; }
+    return { w, h, cells, doors, buildings, tile: B };
   }
 
   function edge(s, a, b) {
     const m = s.map, A = m.cells[a], B = m.cells[b];
     const d = m.doors[ek(a, b)];
     if (d) return d.open ? 'door-open' : 'door';
-    if (A.t === 'street' && B.t === 'street') return 'open';
+    // Halls (building corridors) are open to each other, walled off from the outdoors except through doors.
+    if (A.t === 'street' && B.t === 'street') return (A.f === 'hall') === (B.f === 'hall') ? 'open' : 'wall';
     if (A.t === 'room' && B.t === 'room' && A.b === B.b) return 'open';
     return 'wall';
   }
@@ -118,6 +134,53 @@
     return room && dist > 1 ? -1 : dist;
   }
 
+  /* ---------- Op validation (used by the editor) ---------- */
+  function validateOp(op) {
+    const errors = [], warns = [];
+    let map;
+    try { map = buildMap(op); } catch (e) { errors.push('The map could not be built (' + e.message + ').'); return { errors, warns }; }
+    const { w, h } = map, inb = p => Array.isArray(p) && p[0] >= 0 && p[1] >= 0 && p[0] < h && p[1] < w, id = p => p[0] * w + p[1];
+    if (!op.blocks.length) warns.push('No tiles placed yet: the whole map is open street.');
+    if (!inb(op.start)) errors.push('Place a start zone for the squad.');
+    if (!inb(op.exit)) errors.push('Place an EXIT.');
+    const br = op.breaches || [];
+    if (!br.some(b => b.active)) warns.push('No active breach: nothing will spawn except inside buildings.');
+    (op.crates || []).forEach((c, i) => { if (!inb(c)) errors.push('Crate #' + (i + 1) + ' is off the map.'); });
+    br.forEach((b, i) => {
+      if (!inb(b.cell)) errors.push('Breach ' + (i + 1) + ' is off the map.');
+      if (b.activateOnCrate != null && !(b.activateOnCrate < (op.crates || []).length)) errors.push('Breach ' + (i + 1) + ' waits for a crate that doesn\u2019t exist.');
+      if (inb(b.cell) && map.cells[id(b.cell)].t === 'room') warns.push('Breach ' + (i + 1) + ' is inside a building.');
+    });
+    const objs = op.objectives || [], ON = { key: 'Keycard', stash: 'Stash', survivor: 'Survivor' };
+    objs.forEach((o, i) => {
+      const nm = (ON[o.type] || 'Objective') + ' ' + (i + 1);
+      if (!inb(o.cell)) return errors.push(nm + ' is off the map.');
+      if (o.type === 'key') {
+        if (!inb(o.locks) || map.cells[id(o.locks)].t !== 'room') errors.push(nm + ' doesn\u2019t lock a building yet.');
+        else if (map.cells[id(o.cell)].t === 'room' && map.cells[id(o.cell)].b === map.cells[id(o.locks)].b) errors.push(nm + ' is inside the building it unlocks.');
+      }
+      if (o.type === 'survivor' && o.who && !(K().npcs || {})[o.who]) errors.push(nm + ': unknown survivor.');
+    });
+    br.forEach((b, i) => { if (b.activateOnObj != null && !objs[b.activateOnObj]) errors.push('Breach ' + (i + 1) + ' waits for an objective that doesn\u2019t exist.'); });
+    const need = op.cratesNeeded == null ? (op.crates || []).length : op.cratesNeeded;
+    if (need > (op.crates || []).length) errors.push('The op needs ' + need + ' crates but only ' + (op.crates || []).length + ' are placed.');
+    if (!need) warns.push('No crates needed: the EXIT is open from the first turn.');
+    if (inb(op.start) && inb(op.exit) && id(op.start) === id(op.exit)) warns.push('The squad starts on the EXIT.');
+    if (inb(op.start) && br.some(b => inb(b.cell) && id(b.cell) === id(op.start))) warns.push('A breach is on the start zone.');
+    // Reachability from the start, treating every door as openable.
+    if (inb(op.start)) {
+      const fake = { map }, seen = new Set([id(op.start)]), q = [id(op.start)];
+      while (q.length) { const x = q.shift(); neighbors(fake, x).forEach(n => { const e = edge(fake, x, n); if (e !== 'wall' && !seen.has(n)) { seen.add(n); q.push(n); } }); }
+      if (inb(op.exit) && !seen.has(id(op.exit))) errors.push('The EXIT can\u2019t be reached from the start.');
+      (op.crates || []).forEach((c, i) => { if (inb(c) && !seen.has(id(c))) errors.push('Crate #' + (i + 1) + ' can\u2019t be reached from the start.'); });
+      objs.forEach((o, i) => { if (inb(o.cell) && !seen.has(id(o.cell))) errors.push((ON[o.type] || 'Objective') + ' ' + (i + 1) + ' can\u2019t be reached from the start.'); });
+      br.forEach((b, i) => { if (inb(b.cell) && !seen.has(id(b.cell))) warns.push('Breach ' + (i + 1) + ' is walled off: its Hollow can never reach the squad.'); });
+      const sealed = Object.values(map.buildings).filter(b => !b.zones.some(z => seen.has(z)));
+      if (sealed.length) warns.push(sealed.length + ' building' + (sealed.length > 1 ? 's have' : ' has') + ' no door the squad can reach.');
+    }
+    return { errors, warns, map };
+  }
+
   /* ---------- Queries ---------- */
   // "living" = still on the board: not dead and not escaped.
   const living = s => s.scav.filter(x => !x.dead && !x.escaped);
@@ -146,20 +209,56 @@
     if (s.log.length > 250) s.log.splice(0, s.log.length - 250);
   }
 
+  /* ---------- Objectives ---------- */
+  const OBJ_NAMES = { key: 'keycard', stash: 'stash', survivor: 'survivor' };
+  // A door is locked while either side belongs to a building whose keycard hasn't been taken.
+  function doorLocked(s, k) {
+    return k.split('-').map(Number).some(c => { const cell = s.map.cells[c]; return cell.t === 'room' && s.map.buildings[cell.b].locked != null; });
+  }
+  const charDef = id => K().roster.find(x => x.id === id) || (K().npcs || {})[id];
+  const objAt = (s, cell) => (s.objs || []).find(o => !o.done && o.cell === cell);
+  function bonusObjs(s) { return (s.objs || []).filter(o => o.bonus); }
+  function bonusDone(s, o) {
+    if (o.type === 'survivor') { const x = o.sid && getScav(s, o.sid); return !!(x && x.escaped); }
+    return o.done;
+  }
+  function wakeBreaches(s, test) {
+    s.breaches.forEach(b => {
+      if (!b.active && test(b)) { b.active = true; log(s, 'An alarm wails \u2014 a new breach tears open!', 'warn'); s.fx.push({ kind: 'breach', cell: b.cell }); }
+    });
+  }
+
   /* ---------- New game ---------- */
   function expandDeck(obj) { const a = []; for (const k in obj) for (let i = 0; i < obj[k]; i++) a.push(k); return a; }
 
   function newGame(o) {
     const C = K();
-    const op = C.ops.find(x => x.id === o.op) || C.ops[0];
+    // o.opData: a full op object (editor-made or shared). Otherwise look up a built-in op by id.
+    const op = o.opData || C.ops.find(x => x.id === o.op) || (C.legacyOps || []).find(x => x.id === o.op) || C.ops[0];
     const seed = (o.seed >>> 0) || ((Math.random() * 4294967295) >>> 0) || 1;
     const s = { v: 1, ver: C.meta.version, rng: seed, seed, opId: op.id, opName: op.name,
       round: 1, phase: 'players', players: o.players, point: 0, turn: 0, map: buildMap(op) };
     const W = s.map.w, cid = ([r, c]) => r * W + c;
     s.exit = cid(op.exit);
     s.crates = op.crates.map((c, i) => ({ cell: cid(c), idx: i, taken: false }));
-    s.cratesNeeded = op.cratesNeeded;
-    s.breaches = op.breaches.map(b => ({ cell: cid(b.cell), active: !!b.active, activateOnCrate: b.activateOnCrate, note: b.note || '' }));
+    s.cratesNeeded = op.cratesNeeded == null ? op.crates.length : Math.min(op.cratesNeeded, op.crates.length);
+    s.op = op;
+    // Starting inside a building: that building is already open (no surge when the squad is already in it).
+    const startCell = s.map.cells[cid(op.start)];
+    if (startCell && startCell.t === 'room') s.map.buildings[startCell.b].opened = true;
+    s.breaches = op.breaches.map(b => ({ cell: cid(b.cell), active: !!b.active, activateOnCrate: b.activateOnCrate, activateOnObj: b.activateOnObj, note: b.note || '' }));
+    // Extra objectives: keycards (unlock a building), stashes (bonus gear), survivors (rescue: they join the squad).
+    s.objs = (op.objectives || []).map((o, i) => {
+      const x = { i, type: o.type, cell: cid(o.cell), done: false, name: o.name || OBJ_NAMES[o.type] || 'objective' };
+      if (o.type === 'key' && o.locks) {
+        const lc = s.map.cells[cid(o.locks)];
+        if (lc && lc.t === 'room') { x.locks = lc.b; s.map.buildings[lc.b].locked = i; }
+      }
+      if (o.type === 'stash') x.reward = (o.reward || ['shotgun']).slice();
+      if (o.type === 'survivor') { x.who = o.who || 'okafor'; x.bonus = true; }
+      if (o.type === 'stash') x.bonus = true;
+      return x;
+    });
     s.scav = o.picks.map(p => {
       const r = C.roster.find(x => x.id === p.id);
       return { id: r.id, name: r.name, role: r.role, color: r.color, owner: p.owner, cell: cid(op.start),
@@ -207,7 +306,7 @@
     sc.xp += n;
     const after = tierOf(sc.xp);
     for (let t = before + 1; t <= after; t++) {
-      const r = C.roster.find(x => x.id === sc.id);
+      const r = charDef(sc.id);
       const tier = C.heat.tiers[t];
       if (t === 1) {
         sc.perks.push(r.t2);
@@ -271,7 +370,10 @@
     for (let i = 0; i < k; i++) s.hollows.push({ id: s.nid++, type, cell, hp: hollowMaxHp(type) });
     if (k) s.fx.push({ kind: 'spawn', cell });
     if (k) log(s, k + ' ' + H.name + (k > 1 ? 's' : '') + ' emerge' + (k > 1 ? '' : 's') + '.', 'spawn');
-    if (n > k) { log(s, 'No ' + H.name + 's left to place \u2014 they frenzy instead!', 'warn'); frenzy(s, type); }
+    // Out of figures: in the Hollow phase they frenzy instead. During the squad's turn (a building opening,
+    // an ambush) the extras just don't come, so the Hollow never act in the middle of a player's turn.
+    if (n > k && s.phase === 'players') log(s, 'No ' + H.name + 's left to place.', 'warn');
+    else if (n > k) { log(s, 'No ' + H.name + 's left to place \u2014 they frenzy instead!', 'warn'); frenzy(s, type); }
   }
 
   function frenzy(s, type) {
@@ -391,11 +493,17 @@
   function finishOp(s) {
     if (s.phase === 'won' || s.phase === 'lost') return;
     const out = s.scav.filter(x => x.escaped), lost = s.scav.filter(x => x.dead);
-    const share = out.length / s.scav.length;
-    const g = K().grades.find(x => share >= x.min) || K().grades[K().grades.length - 1];
+    const share = out.length / s.scav.length, G = K().grades;
+    let gi = G.findIndex(x => share >= x.min); if (gi < 0) gi = G.length - 1;
+    // Bonus objectives: finish them all and the grade goes up one step.
+    const bonus = bonusObjs(s), got = bonus.filter(o => bonusDone(s, o));
+    if (bonus.length && got.length === bonus.length && gi > 0) gi--;
+    const g = G[gi];
     s.phase = 'won'; s.grade = g.id; s.active = null;
-    s.result = (lost.length ? out.length + ' of ' + s.scav.length + ' scavengers got out with the supplies. ' + lost.map(x => x.name).join(', ') + ' didn\u2019t make it.'
-      : 'Every scavenger got out with the supplies.');
+    s.bonus = bonus.length ? { got: got.length, of: bonus.length } : null;
+    s.result = (lost.length ? out.length + ' of ' + s.scav.length + ' got out with the supplies. ' + lost.map(x => x.name).join(', ') + ' didn\u2019t make it.'
+      : 'Everyone got out with the supplies.') +
+      (bonus.length ? ' Bonus objectives: ' + got.length + ' of ' + bonus.length + (got.length === bonus.length ? ' (grade raised one step).' : '.') : '');
     log(s, 'Op complete \u2014 grade ' + g.id + '. ' + s.result, 'win');
   }
 
@@ -440,7 +548,10 @@
 
   function doorTargets(s, sc) {
     if (!doorTool(sc) || actionsLeft(sc) < 1) return [];
-    return neighbors(s, sc.cell).map(n => ek(sc.cell, n)).filter(k => s.map.doors[k] && !s.map.doors[k].open);
+    return neighbors(s, sc.cell).map(n => ek(sc.cell, n)).filter(k => s.map.doors[k] && !s.map.doors[k].open && !doorLocked(s, k));
+  }
+  function lockedDoorsNear(s, sc) {
+    return neighbors(s, sc.cell).map(n => ek(sc.cell, n)).filter(k => s.map.doors[k] && !s.map.doors[k].open && doorLocked(s, k));
   }
 
   function rangedTargets(s, sc, hand) {
@@ -451,11 +562,20 @@
     s.map.cells.forEach((_, c) => {
       const d = los(s, sc.cell, c);
       if (d < w.range[0] || d > w.range[1] || d < 0) return;
-      if (!hollowsIn(s, c).length) return;
+      if (!w.lure && !hollowsIn(s, c).length) return;
       if (w.fire && scavIn(s, c).length) return;
       out.push(c);
     });
     return out;
+  }
+
+  /* Loot: each building kind has its own weighted table (C.loot). Draws use the state's RNG. */
+  function lootTable(kind) { const C = K(); return C.loot[kind] || C.loot.house; }
+  function drawLoot(s, items) {
+    const keys = Object.keys(items), tot = keys.reduce((n, k) => n + items[k], 0);
+    let x = rnd(s) * tot;
+    for (const k of keys) { x -= items[k]; if (x < 0) return k; }
+    return keys[keys.length - 1];
   }
 
   function options(s, sc) {
@@ -471,12 +591,16 @@
       doors: doorTargets(s, sc),
       melee: [0, 1].filter(h => { const w = sc.hands[h] && gear(sc.hands[h]); return w && w.kind === 'melee' && H && cost(sc, 1, 'freeMelee').n <= left; }),
       ranged: [0, 1].filter(h => rangedTargets(s, sc, h).length),
-      scavenge: cell.t === 'room' && !H && !sc.scavenged && cost(sc, 1, 'freeScavenge').n <= left,
-      scavengeWhy: cell.t !== 'room' ? 'Only inside buildings' : H ? 'Hollows in your zone' : sc.scavenged ? 'Once per turn' : left < 1 ? 'No actions left' : '',
+      scavenge: cell.t === 'room' && !cell.looted && !H && !sc.scavenged && cost(sc, 1, 'freeScavenge').n <= left,
+      scavengeWhy: cell.t !== 'room' ? 'Only inside buildings' : cell.looted ? 'This room is picked clean' : H ? 'Hollows in your zone' : sc.scavenged ? 'Once per turn' : left < 1 ? 'No actions left' : '',
+      lootTag: cell.t === 'room' ? lootTable(s.map.buildings[cell.b].kind).tag : '',
       crate: !!crate && left >= 1,
+      objective: objAt(s, sc.cell) && left >= 1 ? objAt(s, sc.cell) : null,
+      locked: lockedDoorsNear(s, sc).map(k => { const c = k.split('-').map(Number).find(c => s.map.cells[c].t === 'room' && s.map.buildings[s.map.cells[c].b].locked != null); const b = s.map.buildings[s.map.cells[c].b]; return { door: k, building: b.name, key: s.objs[b.locked] }; }),
       racket: left >= 1,
       heal: has(sc, 'medic') && left >= 1 ? hurt.map(x => x.id) : [],
       bandage: left >= 1 && inventory(sc).includes('bandage') ? hurt.map(x => x.id) : [],
+      medkit: left >= 1 && inventory(sc).includes('medkit') ? hurt.map(x => x.id) : [],
       give: scavIn(s, sc.cell).filter(x => x.id !== sc.id).map(x => x.id),
       bodies: (s.bodies || []).filter(b => b.cell === sc.cell && b.items.length).map(b => ({ sid: b.sid, name: b.name, n: b.items.length })),
       lootOk: !H && left >= 1,
@@ -492,6 +616,7 @@
   function shotPreview(s, sc, hand, target) {
     const C = K(), w = gear(sc.hands[hand]);
     if (!w) return null;
+    if (w.lure) return { lure: true, order: [], total: 0, friends: [] };
     const melee = w.kind === 'melee', dmg = (w.dmg || 0) + (melee ? perkCount(sc, 'meleeDmg') : 0);
     const list = hollowsIn(s, target).slice().sort((a, b) => C.hollows[a.type].hitOrder - C.hollows[b.type].hitOrder || hollowHp(a) - hollowHp(b) || a.id - b.id);
     const per = h => (w.fire || dmg >= C.hollows[h.type].tough) ? 1 : Math.ceil(hollowHp(h) / Math.max(1, dmg));
@@ -574,6 +699,12 @@
 
   /* ---------- Apply an action. Returns null on success, or an error string. ---------- */
   function apply(s, a) {
+    const err = applyAction(s, a);
+    // Whatever happened (a death in the squad's turn, say), move on if the current player has nobody left to act.
+    if (!err && s.phase === 'players' && !s.queue.length && (s.active == null || !canControl(s, getScav(s, s.active)))) { if (s.active != null && getScav(s, s.active).dead) s.active = null; skipEmptyPlayers(s); }
+    return err;
+  }
+  function applyAction(s, a) {
     s.fx = [];
     const C = K();
     if (a.type === 'perk' || a.type === 'place') return resolvePending(s, a);
@@ -600,6 +731,7 @@
       }
       case 'door': {
         const d = s.map.doors[a.door];
+        if (d && !d.open && doorLocked(s, a.door)) return 'That door is locked. Find the keycard.';
         if (!d || d.open || !doorTargets(s, sc).includes(a.door)) return 'Can\u2019t open that door.';
         const tool = doorTool(sc);
         spend(s, sc, { n: 1 });
@@ -612,6 +744,7 @@
           const b = s.map.buildings[cell.b];
           if (b.opened) return;
           b.opened = true;
+          if ((C.loot[b.kind] || {}).safe) { log(s, 'The ' + (b.name || 'building').toLowerCase() + ' is quiet. Nobody home.'); return; }
           log(s, 'The ' + (b.name || C.blocks[b.block].name).toLowerCase() + ' is breached \u2014 something stirs in every room.', 'warn');
           b.zones.forEach(z => resolveSurge(s, z, true));
         });
@@ -627,6 +760,15 @@
       }
       case 'ranged': {
         if (!rangedTargets(s, sc, a.hand).includes(a.to)) return 'No valid shot there.';
+        const lw = gear(sc.hands[a.hand]);
+        if (lw.lure) {
+          // A lure isn't an attack: it plants Racket where it lands and is gone.
+          spend(s, sc, { n: 1 });
+          s.racket[a.to] = (s.racket[a.to] || 0) + lw.lure;
+          log(s, sc.name + ' tosses the ' + lw.name + ' \u2014 it starts ringing ' + los(s, sc.cell, a.to) + ' zone' + (los(s, sc.cell, a.to) > 1 ? 's' : '') + ' away.');
+          s.gearDiscard.push(sc.hands[a.hand]); sc.hands[a.hand] = null;
+          return null;
+        }
         spend(s, sc, cost(sc, 1, 'freeRanged'));
         attack(s, sc, a.hand, a.to);
         return null;
@@ -636,24 +778,26 @@
         if (!o.scavenge) return 'Can\u2019t scavenge: ' + o.scavengeWhy + '.';
         spend(s, sc, cost(sc, 1, 'freeScavenge'));
         sc.scavenged = true;
+        const cell = s.map.cells[sc.cell], b = s.map.buildings[cell.b], tab = lootTable(b.kind);
         const n = 1 + (has(sc, 'scrounger') ? 1 : 0) + (inventory(sc).includes('flashlight') ? 1 : 0);
         const found = [];
+        let jumped = false;
         for (let i = 0; i < n; i++) {
-          if (!s.gearDeck.length) { s.gearDeck = shuffle(s, s.gearDiscard); s.gearDiscard = []; }
-          if (!s.gearDeck.length) break;
-          const card = s.gearDeck.pop();
+          const card = drawLoot(s, tab.items);
           if (card === 'ambush') {
-            s.gearDiscard.push(card);
+            jumped = true;
             log(s, 'Ambush! A Shambler lunges out of the dark at ' + sc.name + '.', 'warn');
             spawn(s, 'shambler', 1, sc.cell);
             break;
           }
           found.push(card);
         }
+        // A room is picked clean once it's searched. Get jumped before finding anything and you can try again.
+        if (found.length || !jumped) cell.looted = true;
         if (found.length) {
-          log(s, sc.name + ' finds: ' + found.map(f => C.gear[f].name).join(', ') + '.', 'loot');
+          log(s, sc.name + ' searches the ' + (b.name || 'room').toLowerCase() + ' and finds: ' + found.map(f => C.gear[f].name).join(', ') + '.', 'loot');
           s.queue.push({ kind: 'items', sid: sc.id, items: found });
-        } else if (!s.fx.some(f => f.kind === 'spawn')) log(s, sc.name + ' finds nothing.');
+        } else if (!jumped) log(s, sc.name + ' finds nothing.');
         return null;
       }
       case 'crate': {
@@ -662,10 +806,32 @@
         spend(s, sc, { n: 1 });
         cr.taken = true;
         const got = s.crates.filter(c => c.taken).length;
-        log(s, sc.name + ' secures a supply crate (' + got + '/' + s.cratesNeeded + ').', 'loot');
-        s.breaches.forEach(b => {
-          if (!b.active && b.activateOnCrate === cr.idx) { b.active = true; log(s, 'An alarm wails \u2014 a new breach tears open!', 'warn'); s.fx.push({ kind: 'breach', cell: b.cell }); }
-        });
+        log(s, sc.name + ' secures the ' + ((s.op && s.op.crateName) || 'supply crate') + ' (' + got + '/' + s.cratesNeeded + ').', 'loot');
+        wakeBreaches(s, b => b.activateOnCrate === cr.idx);
+        gainHeat(s, sc, 5);
+        return null;
+      }
+      case 'objective': {
+        const o = objAt(s, sc.cell);
+        if (!o || left < 1) return 'Nothing to take here.';
+        spend(s, sc, { n: 1 });
+        o.done = true;
+        if (o.type === 'key') {
+          const b = o.locks != null && s.map.buildings[o.locks];
+          if (b) { b.locked = null; log(s, sc.name + ' takes the ' + o.name + '. The ' + b.name + ' is unlocked.', 'loot'); }
+          else log(s, sc.name + ' takes the ' + o.name + '.', 'loot');
+        } else if (o.type === 'stash') {
+          log(s, sc.name + ' cracks open the ' + o.name + ': ' + o.reward.map(g => C.gear[g].name).join(', ') + '.', 'loot');
+          s.queue.push({ kind: 'items', sid: sc.id, items: o.reward.slice() });
+        } else if (o.type === 'survivor') {
+          const r = charDef(o.who);
+          const x = { id: o.who, name: r.name, role: r.role, color: r.color, owner: sc.owner, cell: sc.cell, hp: C.heat.maxHp, xp: 0,
+            hands: [r.gear[0] || null, r.gear[1] || null], pack: [null, null, null], perks: [r.start], used: 0, done: true, acted: false, freeUsed: {},
+            scavenged: false, reorg: false, toughUsed: false, dead: false, escaped: false, rescued: true };
+          s.scav.push(x); o.sid = x.id;
+          log(s, sc.name + ' finds ' + r.name + ' (' + r.role.toLowerCase() + ') alive. ' + r.name + ' joins the squad and acts from next round. Get them out!', 'loot');
+        }
+        wakeBreaches(s, b => b.activateOnObj === o.i);
         gainHeat(s, sc, 5);
         return null;
       }
@@ -677,15 +843,16 @@
         return null;
       }
       case 'heal':
-      case 'bandage': {
+      case 'bandage':
+      case 'medkit': {
         const o = options(s, sc);
-        if (!(a.type === 'heal' ? o.heal : o.bandage).includes(a.to)) return 'Can\u2019t heal that scavenger.';
+        if (!o[a.type].includes(a.to)) return 'Can\u2019t heal that scavenger.';
         spend(s, sc, { n: 1 });
         const t = getScav(s, a.to);
-        t.hp = Math.min(C.heat.maxHp, t.hp + 1);
-        if (a.type === 'bandage') {
-          const k = SLOTS.find(k => slotGet(sc, k) === 'bandage');
-          slotSet(sc, k, null); s.gearDiscard.push('bandage');
+        t.hp = a.type === 'medkit' ? C.heat.maxHp : Math.min(C.heat.maxHp, t.hp + 1);
+        if (a.type !== 'heal') {
+          const k = SLOTS.find(k => slotGet(sc, k) === a.type);
+          slotSet(sc, k, null); s.gearDiscard.push(a.type);
         }
         log(s, sc.name + ' patches up ' + (t === sc ? 'their own wounds' : t.name) + '.');
         return null;
@@ -795,7 +962,7 @@
   }
 
   g.DZ = {
-    newGame, apply, hollowStep, shotPreview, hollowHp, hollowMaxHp, cratesDone, finishOp, options, canControl, rangedTargets, moveTargets, doorTargets, doorTool,
+    newGame, apply, hollowStep, shotPreview, validateOp, lootTable, doorLocked, objAt, bonusObjs, bonusDone, charDef, rotBlock, tileDef, tileSizeOf, hollowHp, hollowMaxHp, cratesDone, finishOp, options, canControl, rangedTargets, moveTargets, doorTargets, doorTool,
     los, edge, ek, neighbors, hollowsIn, scavIn, tierOf, teamTier, maxActions, actionsLeft,
     currentPlayer, order, inventory, slotGet, has, getScav, living, SLOTS, buildMap,
     content: K
