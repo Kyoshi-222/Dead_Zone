@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.8.0
+/* Dead Zone — UI v0.9.0
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -364,6 +364,7 @@
       }
       h += '<button data-a="unslot">Cancel</button></div>';
     }
+    if (ctl && !ui.slot) h += '<p class="hint" style="margin:-2px 0 8px">Click two slots to swap them (1 action, then free until you do something else). Only weapons in hand can attack.</p>';
     h += '<div class="perks">' + sc.perks.map(p => '<span class="perk" title="' + esc(C.perks[p].desc) + '">' + esc(C.perks[p].name) + '</span>').join('') + '</div>';
 
     if (ctl) {
@@ -381,10 +382,21 @@
       if (o.escape) b += '<button data-a="escape" class="wide primary">Escape through the EXIT (free, ends turn)</button>';
       else if (o.escapeWhy) b += '<button class="wide" disabled>Escape \u2014 ' + esc(o.escapeWhy.toLowerCase()) + '</button>';
       o.bodies.forEach(x => { b += '<button data-a="loot" data-to="' + x.sid + '" class="wide"' + (o.lootOk ? '' : ' disabled title="' + esc(o.lootWhy) + '"') + '>Search ' + esc(x.name) + '\u2019s body (' + x.n + ' item' + (x.n > 1 ? 's' : '') + ')' + (o.lootOk ? '' : ' \u2014 ' + esc(o.lootWhy.toLowerCase())) + '</button>'; });
-      o.heal.forEach(id => { b += '<button data-a="heal" data-to="' + id + '">Patch up ' + esc(D.getScav(S, id).name) + '</button>'; });
-      o.bandage.forEach(id => { b += '<button data-a="bandage" data-to="' + id + '">Bandage ' + esc(D.getScav(S, id).name) + '</button>'; });
+      if (o.heal.includes(sc.id)) b += '<button data-a="heal" data-to="' + sc.id + '">Patch yourself up<small style="display:block;font:500 12px Barlow;color:var(--mute);margin-top:2px">Medic \u00b7 +1 health</small></button>';
+      else if (o.bandage.includes(sc.id)) b += '<button data-a="bandage" data-to="' + sc.id + '">Use Bandage on yourself<small style="display:block;font:500 12px Barlow;color:var(--mute);margin-top:2px">+1 health</small></button>';
       b += '<button data-a="end" class="wide primary">End activation (E)</button>';
       h += '<div class="acts">' + b + '</div>';
+      const mates = D.scavIn(S, sc.cell).filter(x => x.id !== sc.id);
+      if (mates.length) {
+        h += '<div class="zone"><div class="lab">In your zone</div>' + mates.map(x => {
+          const heal = o.heal.includes(x.id) ? '<button data-a="heal" data-to="' + x.id + '">Patch up <small>Medic, +1</small></button>' :
+            o.bandage.includes(x.id) ? '<button data-a="bandage" data-to="' + x.id + '">Bandage <small>+1</small></button>' : '';
+          const hurt = x.hp < C.heat.maxHp;
+          return '<div class="zrow"><span class="av">' + DZ_ART.portrait(x) + '</span><span class="zn"><b>' + esc(x.name) + '</b><small>' + '\u2665'.repeat(x.hp) + '<span style="opacity:.3">' + '\u2665'.repeat(C.heat.maxHp - x.hp) + '</span>' +
+            (hurt && !heal ? ' \u00b7 hurt' + (!sc.perks.includes('medic') && !D.inventory(sc).includes('bandage') ? ' (a Medic or a Bandage can heal)' : '') : '') + '</small></span>' +
+            '<button data-a="trade" data-to="' + x.id + '"' + (o.left >= 1 ? '' : ' disabled') + '>Trade <small>1 action</small></button>' + heal + '</div>';
+        }).join('') + '</div>';
+      }
       let hint = [];
       if (ui.mode && ui.mode.ranged != null) D.rangedTargets(S, sc, ui.mode.ranged).forEach(i => { const d = D.los(S, sc.cell, i); hint.push('<b>' + (d === 0 ? 'Your zone' : d + ' zone' + (d > 1 ? 's' : '') + ' away') + ':</b> ' + esc(previewLong(D.shotPreview(S, sc, ui.mode.ranged, i)))); });
       if (ui.mode && ui.mode.ranged != null) hint.push('Click a zone outlined in red to attack. Range counts zones in a straight line: 0 is your own zone, 1 the next one. Inside buildings you can only see 1 zone. Esc cancels.');
@@ -516,6 +528,33 @@
   }
   function closeModal() { $('modal').classList.remove('show'); ui.handlers = {}; }
 
+  /* Trade window: both inventories side by side. Click one slot, then another (either side) to swap.
+     Nothing is spent until Done, and the whole trade costs 1 action. */
+  function showTrade(sid, withId, keep) {
+    const me = D.getScav(S, sid), them = D.getScav(S, withId);
+    if (!keep) ui.trade = { sid, withId, mine: D.inventory(me).slice(), theirs: D.inventory(them).slice(), pick: null };
+    const T = ui.trade;
+    const changed = JSON.stringify(T.mine) !== JSON.stringify(D.inventory(me)) || JSON.stringify(T.theirs) !== JSON.stringify(D.inventory(them));
+    const col = (who, side, list) => '<div class="tcol"><div class="who"><span class="av">' + DZ_ART.portrait(who) + '</span><div><b>' + esc(who.name) + '</b><br><small>' + esc(who.role) + '</small></div></div>' +
+      D.SLOTS.map((k, i) => { const it = list[i], g = it && C.gear[it], id = side + ':' + i;
+        return '<button class="slot' + (k[0] === 'h' ? ' hand' : '') + (T.pick === id ? ' pick' : '') + '" data-m="tslot" data-v="' + id + '"><em>' + SLOTNAME[k] + '</em>' + (g ? esc(g.name) + '<small>' + esc(gearLine(it)) + '</small>' : '<small>Empty</small>') + '</button>'; }).join('') + '</div>';
+    openModal('<h2>Trade</h2><p class="hint">Click an item, then the slot it should go to, on either side. Swap as much as you like: the whole trade costs ' + esc(me.name) + ' 1 action. Only weapons in hand can attack.</p>' +
+      '<div class="trade">' + col(me, 'm', T.mine) + '<div class="tmid">\u21c4</div>' + col(them, 't', T.theirs) + '</div>' +
+      '<div class="btns"><button class="primary" data-m="tdone"' + (changed ? '' : ' disabled') + '>Done \u2014 trade (1 action)</button><button data-m="treset"' + (changed ? '' : ' disabled') + '>Reset</button><button data-m="tcancel">Cancel</button></div>',
+      {
+        tslot: v => {
+          if (!T.pick) { T.pick = v; return showTrade(sid, withId, true); }
+          if (T.pick === v) { T.pick = null; return showTrade(sid, withId, true); }
+          const get = id => (id[0] === 'm' ? T.mine : T.theirs), [a, ai] = [get(T.pick), +T.pick.split(':')[1]], [b, bi] = [get(v), +v.split(':')[1]];
+          const x = a[ai]; a[ai] = b[bi]; b[bi] = x; T.pick = null;
+          showTrade(sid, withId, true);
+        },
+        treset: () => showTrade(sid, withId),
+        tcancel: () => { ui.trade = null; closeModal(); },
+        tdone: () => { const m = T.mine.slice(), t = T.theirs.slice(); ui.trade = null; closeModal(); act({ type: 'trade', sid, with: withId, mine: m, theirs: t }); }
+      });
+  }
+
   function showChoice() {
     const p = S.queue[0], sc = D.getScav(S, p.sid);
     if (p.kind === 'perk') {
@@ -614,6 +653,7 @@
       '<li><b>Scavenge</b> once per turn inside a building with no Hollow in the zone.</li>' +
       '<li><b>Reorganize/Give</b>: swapping slots or handing gear to someone in your zone costs 1 action, then further swaps are free until you do something else.</li>' +
       '<li><b>Grab crate</b>, <b>Make racket</b>, <b>Patch up</b> (Medic or Bandage).</li>' +
+      '<li><b>Trade</b> with a teammate in your zone: open the trade window from the In your zone panel and swap any items between you, all for 1 action. <b>Heal</b> a teammate in your zone with Rosa\u2019s Medic perk or a Bandage (+1 health, 1 action).</li>' +
       '<li><b>Search a body</b>: a fallen scavenger keeps all their gear where they fell. With no Hollow in the zone, spend 1 action to take what you want; whatever you leave stays on the body.</li></ul>' +
       '<h3>Combat</h3><p>Roll the weapon\u2019s dice; each die at or above its number is a hit. Any hit kills a Shambler or Sprinter. <b>Brutes</b> die to one hit of damage 2+; smaller hits chip their 4 HP instead. The <b>Behemoth</b> dies to one hit of damage 3+ or fire; otherwise each hit chips its 6 HP by the weapon\u2019s damage. Both <b>heal back to full at the end of every round</b>, so chip damage only counts if the squad finishes the job that round. Melee hits go where they do the most good. Ranged hits follow the <b>hit order</b>: Shamblers first, then Brutes and the Behemoth, then Sprinters. While aiming, each target zone shows how many hits it will take. Shoot into a zone with other scavengers and every miss wounds one of them. Two identical dual weapons in hand roll double dice.</p>' +
       '<h3>Glossary</h3><dl class="gloss">' + gl.map(([a, b]) => '<dt>' + a + '</dt><dd>' + b + '</dd>').join('') + '</dl>' +
@@ -700,6 +740,7 @@
       case 'loot': return act({ type: 'loot', sid: sc.id, body: to });
       case 'discard': return act({ type: 'discard', sid: sc.id, slot: ui.slot });
       case 'give': return act({ type: 'give', sid: sc.id, from: ui.slot, to });
+      case 'trade': return showTrade(sc.id, to);
       case 'unslot': ui.slot = null; return render();
     }
   });

@@ -1,4 +1,4 @@
-/* Dead Zone — rules engine v0.8.0
+/* Dead Zone — rules engine v0.9.0
    Pure game logic: no DOM. Game state is plain JSON; every change goes through
    DZ.apply(state, action) or DZ.hollowStep(state). Dice come from a seeded RNG stored
    in the state, so a saved state replays identically (undo can't be used to re-roll),
@@ -696,6 +696,28 @@
         sc.reorg = true; s.active = sc.id;
         const x = slotGet(sc, a.from), y = slotGet(sc, a.to);
         slotSet(sc, a.from, y); slotSet(sc, a.to, x);
+        return null;
+      }
+      case 'trade': {
+        // One action: rearrange both inventories freely (like the original's Trade action).
+        // a.mine / a.theirs are the final 5-slot layouts [h0,h1,p0,p1,p2].
+        const t = getScav(s, a.with);
+        if (!t || t === sc || t.dead || t.escaped || t.cell !== sc.cell) return 'They need to be in your zone.';
+        const norm = arr => Array.isArray(arr) && arr.length === 5 ? arr.map(x => x || null) : null;
+        const A = norm(a.mine), B = norm(a.theirs);
+        if (!A || !B) return 'Bad trade layout.';
+        if ([...A, ...B].some(x => x && !C.gear[x])) return 'Unknown item.';
+        const key = list => list.filter(Boolean).sort().join(',');
+        if (key(inventory(sc).concat(inventory(t))) !== key(A.concat(B))) return 'Items don\u2019t match what you have.';
+        const same = JSON.stringify(inventory(sc)) === JSON.stringify(A) && JSON.stringify(inventory(t)) === JSON.stringify(B);
+        if (same) return null;
+        if (!spend(s, sc, { n: 1 })) return 'Trading costs 1 action.';
+        const diff = (from, to) => { const left = from.filter(Boolean); return to.filter(Boolean).filter(x => { const i = left.indexOf(x); if (i >= 0) { left.splice(i, 1); return false; } return true; }); };
+        const gotMe = diff(inventory(sc), A), gotThem = diff(inventory(t), B);
+        sc.hands = A.slice(0, 2); sc.pack = A.slice(2);
+        t.hands = B.slice(0, 2); t.pack = B.slice(2);
+        const nm = l => l.map(x => C.gear[x].name).join(', ');
+        log(s, sc.name + ' trades with ' + t.name + (gotMe.length ? ': ' + sc.name + ' takes ' + nm(gotMe) : '') + (gotThem.length ? (gotMe.length ? ',' : ':') + ' ' + t.name + ' takes ' + nm(gotThem) : '') + (gotMe.length || gotThem.length ? '.' : ' (rearranged gear).'), 'loot');
         return null;
       }
       case 'give': {
