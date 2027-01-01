@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.26.1
+/* Dead Zone — UI v0.27.2
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -11,12 +11,12 @@
   const HORDER = ['fallen', 'behemoth', 'brute', 'sprinter', 'shambler'];
   const wait = ms => new Promise(r => setTimeout(r, ms));
 
-  let S = null, undo = [];
+  let S = null, undo = [], NR = null;   // NR: the multi-device room this device is in (null = single device)
   const ui = { sel: null, mode: null, slot: null, busy: false, handoff: null, preview: false, handlers: {},
     cfg: { players: [{ name: 'You' }], picks: { rosa: 0, dex: 0, marlowe: 0, tomas: 0 } } };
 
   /* ---------- persistence ---------- */
-  function save() { if (ui.preview) return; try { localStorage.setItem('deadzone.save', JSON.stringify(S)); } catch (e) {} }
+  function save() { if (ui.preview || NR) return; try { localStorage.setItem('deadzone.save', JSON.stringify(S)); } catch (e) {} }
   function loadSave() { try { const t = localStorage.getItem('deadzone.save'); const s = t && JSON.parse(t); return s && s.v === 1 && s.phase !== 'won' && s.phase !== 'lost' ? D.migrate(s) : null; } catch (e) { return null; } }
   window.claude?.hot?.snapshot?.(() => ({ s: ui.preview ? null : S, undo: undo.slice(-15), cfg: ui.cfg, ed: window.DZ_EDITOR && DZ_EDITOR.snapshot(), draft: ui.draftOp || null }));
 
@@ -65,11 +65,12 @@
   // by anyone, is a line in the sand: the undo history is cleared, so you can't undo past an attack, a search,
   // a door, or a move made before someone else acted.
   const UNDOABLE = new Set(['move', 'row', 'board', 'disembark', 'end']);
-  function recordUndo(a, before, cpBefore) {
+  function recordUndo(a, before, cpBefore, by) {
     const ok = a && UNDOABLE.has(a.type) && S.phase === 'players' && !S.queue.length && D.currentPlayer(S) === cpBefore;
-    if (ok) { undo.push(before); if (undo.length > 80) undo.shift(); } else undo = [];
+    if (ok) { undo.push({ st: before, by: by == null ? null : by }); if (undo.length > 80) undo.shift(); } else undo = [];
   }
   function act(a) {
+    if (NR && NR.gid) return netAct(a);
     if (ui.busy || !S || ui.preview) return false;
     const before = JSON.stringify(S), cpBefore = D.currentPlayer(S);
     const err = D.apply(S, a);
@@ -84,8 +85,9 @@
     return true;
   }
   function doUndo() {
+    if (NR && NR.gid) return netUndo();
     if (ui.busy || !undo.length || ui.preview) return;
-    S = JSON.parse(undo.pop());
+    S = JSON.parse(undo.pop().st);
     hideCombat();
     ui.rollId = S.lastRoll && S.lastRoll.id;
     ui.mode = null; ui.slot = null; ui.handoff = handoffKey();
@@ -101,7 +103,7 @@
   const botPlayer = i => !!(S && S.players[i] && S.players[i].bot);
   const anyBots = () => !!(S && S.players.some(p => p.bot));
   function botsTurn() {
-    if (!S || ui.preview || S.phase === 'won' || S.phase === 'lost') return false;
+    if (NR || !S || ui.preview || S.phase === 'won' || S.phase === 'lost') return false;
     if (S.queue.length) { const sc = D.getScav(S, S.queue[0].sid); return !!sc && botPlayer(sc.owner); }
     return S.phase === 'players' && botPlayer(D.currentPlayer(S));
   }
@@ -133,12 +135,12 @@
   }
   // Four small buttons: play/pause, slower, faster, take over. Symbols keep them narrow enough for a phone.
   function botBar() {
-    if (!anyBots()) return '';
+    if (NR ? !(netIsAdmin() && netHasBots()) : !anyBots()) return '';
     const sp = SPEEDS.indexOf(ui.botSpeed || 'normal'), nm = ['Slow', 'Normal', 'Fast', 'Max'];
     return '<button data-bot="pause" title="' + (ui.botPaused ? 'Let the bots play' : 'Pause the bots') + '" aria-label="' + (ui.botPaused ? 'Play' : 'Pause') + '" class="pz">' + (ui.botPaused ? '\u25B6' : '\u275A\u275A') + '</button>' +
       '<button data-bot="slower" title="Slower (now ' + nm[sp] + ')" aria-label="Slower"' + (sp <= 0 ? ' disabled' : '') + '>\u00AB</button>' +
       '<button data-bot="faster" title="Faster (now ' + nm[sp] + ')" aria-label="Faster"' + (sp >= SPEEDS.length - 1 ? ' disabled' : '') + '>\u00BB</button>' +
-      '<button data-bot="take" class="take" title="Every player becomes human again"><span class="lg">Take over</span><span class="sm" aria-label="Take over">\u270B</span></button>';
+      (NR ? '' : '<button data-bot="take" class="take" title="Every player becomes human again"><span class="lg">Take over</span><span class="sm" aria-label="Take over">\u270B</span></button>');
   }
   function onBotClick(e) {
     const b = e.target.closest('[data-bot]');
@@ -199,6 +201,7 @@
   }
 
   function flow() {
+    if (NR && NR.gid) return flowNet();
     if (!S || ui.preview) return;
     clearTimeout(ui.botT);
     if (S.phase === 'won' || S.phase === 'lost') { render(); return showOver(); }
@@ -213,11 +216,11 @@
 
   function autoSelect() {
     const cur = selScav();
-    if (cur && D.canControl(S, cur)) return;
+    if (cur && canCtl(cur)) return;
     const last = S.active != null && D.getScav(S, S.active);
-    if (last && D.canControl(S, last)) { ui.sel = last.id; return; }
+    if (last && canCtl(last)) { ui.sel = last.id; return; }
     const cp = D.currentPlayer(S);
-    const n = S.scav.find(x => x.owner === cp && !x.dead && !x.done);
+    const n = S.scav.find(x => isMine(x) && !x.dead && !x.escaped && !x.done);
     if (n) ui.sel = n.id;
   }
 
@@ -246,6 +249,11 @@
   // toolbars excluded, and it doesn't change when you pinch-zoom.
   function boardBoxH() {
     const vh = document.documentElement.clientHeight || innerHeight, vw = innerWidth;
+    if (document.body.classList.contains('tv') || document.body.classList.contains('spect')) {
+      // spectators and TVs have no action bar: the board takes the screen, minus the turn line
+      const sc = $('boardScroll'), top = sc ? sc.getBoundingClientRect().top + scrollY : 120;
+      return Math.round(Math.max(240, vh - top - 70));
+    }
     if (vw > 980) {
       // wide: fill the screen below the top bar, leaving room for the action bar under the board
       const sc = $('boardScroll'), top = sc ? sc.getBoundingClientRect().top + scrollY : 120;
@@ -298,9 +306,9 @@
     $('gMarks').innerHTML = A.marks(S);
 
     const sc = selScav();
-    const ctl = sc && !ui.busy && !ui.preview && D.canControl(S, sc);
+    const ctl = sc && !ui.busy && !ui.preview && canCtl(sc);
     const o = ctl ? D.options(S, sc) : null;
-    const pc = PCOL[D.currentPlayer(S)];
+    const pc = NR ? myColor() : PCOL[D.currentPlayer(S)];
     let hl = '', labs = '';
     if (o) {
       if (ui.mode && ui.mode.ranged != null) {
@@ -509,7 +517,7 @@
         e.classList.toggle('act', x.id === ui.sel && !ui.preview);
         const st = scState(x);
         e.classList.toggle('done', st === 'done'); e.classList.toggle('acting', st === 'acting'); e.classList.toggle('other', st === 'other');
-        e.style.setProperty('--pc', PCOL[x.owner] || '#e8b13a');
+        e.style.setProperty('--pc', colorOf(x));
       }
     });
     ui.hpos = nextH;
@@ -629,7 +637,7 @@
     $('hHeat').innerHTML = '<span class="heatchip" style="background:' + t.color + '">' + t.id + ' \u00b7 ' + t.label + '</span>';
     $('hCrates').textContent = S.crates.filter(c => c.taken).length + ' / ' + S.cratesNeeded;
     $('hHol').textContent = S.hollows.length;
-    $('bUndo').disabled = ui.busy || !undo.length || ui.preview || S.phase !== 'players';
+    $('bUndo').disabled = ui.busy || !undo.length || ui.preview || S.phase !== 'players' || (NR && undo[undo.length - 1].by !== NR.uid);
   }
 
   // At a glance: 'acting' = started its activation and hasn't ended it (glows), 'done' = spent (grey),
@@ -645,15 +653,16 @@
     if (ui.preview || S.phase !== 'players' || x.dead || x.escaped) return '';
     if (x.done) return 'done';
     if (x.acted) return 'acting';
-    if (S.players.length > 1 && x.owner !== D.currentPlayer(S)) return 'other';
+    if ((NR || S.players.length > 1) && !isMine(x)) return 'other';
     return '';
   }
   // Under the map: who's up and what to do next, on one line. Text too long for the line slides back and forth.
   function renderTurn() {
     const el = $('turn'), cp = D.currentPlayer(S), p = S.players[cp];
-    el.style.setProperty('--pc', PCOL[cp]);
+    el.style.setProperty('--pc', NR ? myColor() : PCOL[cp]);
     let h = '', msg = '';
-    if (ui.preview) { h = 'Ready when you are'; msg = 'Set up your squad to begin.'; }
+    if (ui.preview) { h = NR ? 'Room: ' + (NR.meta ? NR.meta.name : '') : 'Ready when you are'; msg = NR ? 'Waiting for the admin to start the op.' : 'Set up your squad to begin.'; }
+    else if (NR && S.phase === 'players') { const t = netTurnText(); h = t[0]; msg = t[1]; }
     else if (S.phase === 'players') {
       h = S.players.length > 1 ? p.name + '\u2019s turn' : 'Your turn';
       const left = S.scav.filter(x => x.owner === cp && !x.dead && !x.escaped && !x.done).map(x => x.name);
@@ -665,7 +674,7 @@
     else { h = 'Op failed'; msg = S.result; }
     if (el.dataset.txt !== h + '|' + msg) { el.dataset.txt = h + '|' + msg; el.title = h + ': ' + msg; el.innerHTML = '<b>' + esc(h) + '</b><span class="tsc"><span class="tin">' + esc(msg) + '</span></span>'; fitTurn(); }
     const bc = $('botctl'), bb = botBar();
-    bc.innerHTML = bb; bc.hidden = !bb; bc.style.setProperty('--pc', PCOL[cp]);
+    bc.innerHTML = bb; bc.hidden = !bb; bc.style.setProperty('--pc', NR ? myColor() : PCOL[cp]);
   }
 
   const trainOf = tk => (S.trains || []).find(t => t.track === (tk || 0));
@@ -756,12 +765,12 @@
   function renderCard() {
     const el = $('card'), sc = selScav();
     if (!sc) { el.innerHTML = '<p class="hint">Select a scavenger.</p>'; return; }
-    const ctl = !ui.busy && !ui.preview && D.canControl(S, sc);
+    const ctl = !ui.busy && !ui.preview && canCtl(sc);
     const o = ctl ? D.options(S, sc) : null;
     const tier = tierInfo(sc.xp), ti = D.tierOf(sc.xp), next = C.heat.tiers[ti + 1];
     const maxXp = C.heat.tiers[3].min + 10;
     let h = '<div class="who"><div class="av">' + DZ_ART.portrait(sc) + '</div><div><h2>' + esc(sc.name) + '</h2><small>' + esc(sc.role) +
-      (S.players.length > 1 ? ' \u00b7 ' + esc(S.players[sc.owner].name) + '\u2019s' : '') + (sc.dead ? ' \u00b7 dead' : '') + '</small></div></div>';
+      (NR ? ' \u00b7 ' + (ownerName(sc) === 'You' ? 'yours' : ownerName(sc) === 'Bot' ? 'bot' : esc(ownerName(sc)) + '\u2019s') : S.players.length > 1 ? ' \u00b7 ' + esc(S.players[sc.owner].name) + '\u2019s' : '') + (sc.dead ? ' \u00b7 dead' : '') + '</small></div></div>';
     h += '<div class="row"><span class="lab">Health</span>' + Array.from({ length: C.heat.maxHp }, (_, i) => '<i class="pip' + (i < sc.hp ? '' : ' x') + '"></i>').join('') + '</div>';
     h += '<div class="row"><span class="lab">Heat</span><span class="heatbar"><i style="width:' + Math.min(100, sc.xp / maxXp * 100) + '%;background:' + tier.color + '"></i>' +
       C.heat.tiers.slice(1).map(t => '<b style="left:' + t.min / maxXp * 100 + '%"></b>').join('') + '</span><small>' + sc.xp + ' \u00b7 ' + tier.label + (next ? ' (' + next.label + ' at ' + next.min + ')' : '') + '</small></div>';
@@ -793,6 +802,7 @@
 
   function whyIdle(sc) {
     return sc.dead ? 'Fallen.' : sc.escaped ? 'Escaped. Safe and out of the fight.' : S.phase !== 'players' ? '' : sc.done ? 'Done for this round.' :
+      NR ? (netRole() !== 'player' ? 'You are spectating.' : NR.meta && NR.meta.paused ? 'The admin paused the game.' : !isMine(sc) ? 'Played by ' + ownerName(sc) + '.' : '') :
       sc.owner !== D.currentPlayer(S) ? 'Waits for ' + S.players[sc.owner].name + '\u2019s turn.' : '';
   }
 
@@ -800,20 +810,20 @@
   // Everything you do with the selected scavenger lives here, right under the map, so nobody scrolls away from the board to act.
   function renderActs() {
     const el = $('actbar'), sc = selScav(), cp = D.currentPlayer(S);
-    el.style.setProperty('--pc', PCOL[cp]);
+    el.style.setProperty('--pc', NR ? myColor() : PCOL[cp]);
     // the turn line above already says what's happening in these states, so the action bar steps aside
-    const idle = ui.preview || S.phase === 'hollows' || S.phase === 'won' || S.phase === 'lost' || (botPlayer(cp) && !ui.botPaused);
+    const idle = ui.preview || S.phase === 'hollows' || S.phase === 'won' || S.phase === 'lost' || (botPlayer(cp) && !ui.botPaused) || (NR && netRole() !== 'player');
     el.style.display = idle ? 'none' : '';
     if (idle) { el.innerHTML = ''; return; }
     // quick picker: this player's scavengers still in the fight
     // everyone still in the fight: this player's first, then the rest greyed (still selectable, to check gear and stats)
-    const alive = S.scav.filter(x => !x.dead && !x.escaped), mine = alive.filter(x => x.owner === cp).concat(alive.filter(x => x.owner !== cp));
+    const alive = S.scav.filter(x => !x.dead && !x.escaped), mine = alive.filter(x => isMine(x)).concat(alive.filter(x => !isMine(x)));
     const picker = '<div class="pick">' + mine.map(x => {
-      const st = x.owner !== cp ? esc(S.players[x.owner].name) : x.done ? 'done' : (D.maxActions(x) - x.used) + ' act';
-      return '<button data-sid="' + x.id + '" class="' + (x.id === ui.sel ? 'sel' : '') + ' ' + scState(x) + '" style="--pc:' + PCOL[x.owner] + '" title="Select ' + esc(x.name) + '"><i>' + DZ_ART.portrait(x) + '</i>' + esc(x.name) + ' <small>' + st + '</small></button>';
+      const st = !isMine(x) ? esc(ownerName(x)) : x.done ? 'done' : (D.maxActions(x) - x.used) + ' act';
+      return '<button data-sid="' + x.id + '" class="' + (x.id === ui.sel ? 'sel' : '') + ' ' + scState(x) + '" style="--pc:' + colorOf(x) + '" title="Select ' + esc(x.name) + '"><i>' + DZ_ART.portrait(x) + '</i>' + esc(x.name) + ' <small>' + st + '</small></button>';
     }).join('') + '</div>';
     if (!sc) { el.innerHTML = '<div class="ahead">' + picker + '</div>'; return; }
-    const ctl = !ui.busy && D.canControl(S, sc), o = ctl ? D.options(S, sc) : null;
+    const ctl = !ui.busy && canCtl(sc), o = ctl ? D.options(S, sc) : null;
     const max = D.maxActions(sc), left = Math.max(0, max - sc.used);
     const frees = ['freeMove', 'freeMelee', 'freeRanged', 'freeScavenge'].filter(f => sc.perks.includes(f));
     let h = '<div class="ahead"><span class="av">' + DZ_ART.portrait(sc) + '</span><div><h2>' + esc(sc.name) + '</h2><small>' + '\u2665'.repeat(Math.max(0, sc.hp)) + '<span style="opacity:.3">' + '\u2665'.repeat(Math.max(0, C.heat.maxHp - sc.hp)) + '</span></small></div>' +
@@ -1006,8 +1016,8 @@
     $('team').innerHTML = S.scav.map(x => {
       const t = tierInfo(x.xp);
       const st = x.dead ? 'dead' : x.escaped ? 'escaped' : S.phase !== 'players' ? '' : x.done ? 'done' : x.acted ? 'acting \u00b7 ' + (D.maxActions(x) - x.used) + ' left' : (D.maxActions(x) - x.used) + ' actions';
-      return '<button class="tm' + (x.id === ui.sel ? ' sel' : '') + (x.dead ? ' dead' : '') + ' ' + scState(x) + '" style="--pc:' + PCOL[x.owner] + '" data-sid="' + x.id + '"><i class="dot">' + DZ_ART.portrait(x) + '</i><span>' + esc(x.name) +
-        (S.players.length > 1 ? ' <small>' + esc(S.players[x.owner].name) + '</small>' : '') + '<br><small>' + '\u2665'.repeat(Math.max(0, x.hp)) + ' \u00b7 ' + x.xp + ' heat</small></span>' +
+      return '<button class="tm' + (x.id === ui.sel ? ' sel' : '') + (x.dead ? ' dead' : '') + ' ' + scState(x) + '" style="--pc:' + colorOf(x) + '" data-sid="' + x.id + '"><i class="dot">' + DZ_ART.portrait(x) + '</i><span>' + esc(x.name) +
+        (NR || S.players.length > 1 ? ' <small>' + esc(ownerName(x)) + '</small>' : '') + '<br><small>' + '\u2665'.repeat(Math.max(0, x.hp)) + ' \u00b7 ' + x.xp + ' heat</small></span>' +
         '<span class="heatchip" style="background:' + t.color + ';font:700 13px Barlow Condensed">' + t.id + '</span><span class="st">' + esc(st) + '</span></button>';
     }).join('');
   }
@@ -1129,12 +1139,14 @@
   /* ---------- modals ---------- */
   function openModal(html, handlers, cls) {
     ui.handlers = handlers || {};
+    if (!(cls === 'wide' && ui.roomSetupOpen) && ui.roomModal !== 'members') { ui.roomSetupOpen = false; }
+    $('mbox').className = 'mbox' + (cls ? ' ' + cls : '');
     $('mbox').innerHTML = html;
     $('modal').classList.add('show');
     const m = $('mbox'), f = m.querySelector('[autofocus]') || m.querySelector('button.primary') || m.querySelector('button');
     if (f) f.focus({ preventScroll: true });
   }
-  function closeModal() { $('modal').classList.remove('show'); ui.handlers = {}; }
+  function closeModal() { $('modal').classList.remove('show'); ui.handlers = {}; ui.roomSetupOpen = false; ui.roomModal = null; ui.choiceOpen = null; }
 
   /* Trade window: both inventories side by side. Click one slot, then another (either side) to swap.
      Nothing is spent until Done, and the whole trade costs 1 action. */
@@ -1346,7 +1358,7 @@
     if (c < 0 || r < 0 || c >= w || r >= h) return;
     const i = r * w + c;
     const sc = selScav();
-    const ctl = sc && D.canControl(S, sc);
+    const ctl = sc && canCtl(sc);
     if (ctl && ui.mode && ui.mode.ranged != null) {
       if (D.rangedTargets(S, sc, ui.mode.ranged).includes(i)) {
         const a = { type: 'ranged', sid: sc.id, hand: ui.mode.ranged, to: i }, w = C.gear[sc.hands[ui.mode.ranged]];
@@ -1423,7 +1435,11 @@
   $('keybox').addEventListener('toggle', () => { try { localStorage.setItem('deadzone.legendopen', $('keybox').open ? '1' : '0'); } catch (e) {} });
   $('bUndo').addEventListener('click', doUndo);
   $('bRules').addEventListener('click', showRules);
-  $('bNew').addEventListener('click', showSetup);
+  $('bNew').addEventListener('click', () => (NR ? null : showTitle()));
+  $('bRoom').addEventListener('click', e => { e.stopPropagation(); toggleRoomMenu(); });
+  $('roomMenu').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) onRoomMenu(b.dataset.rm); });
+  document.addEventListener('click', e => { if (ui.roomMenu && !e.target.closest('#roomMenu,#bRoom')) { $('roomMenu').hidden = true; ui.roomMenu = false; } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && ui.roomMenu) { $('roomMenu').hidden = true; ui.roomMenu = false; $('bRoom').focus(); } });
   $('bEdit').addEventListener('click', () => { location.hash = 'editor'; });
 
   /* ---------- game <-> editor routing (#editor) ---------- */
@@ -1431,7 +1447,7 @@
     const editing = location.hash === '#editor';
     document.body.classList.toggle('editing', editing);
     if (editing) { closeModal(); if (window.DZ_EDITOR) DZ_EDITOR.open(); }
-    else { if (window.DZ_EDITOR) DZ_EDITOR.close(); if (S) { render(); if (ui.preview) showSetup(); } }
+    else { if (window.DZ_EDITOR) DZ_EDITOR.close(); if (S) { render(); if (ui.preview && !NR && !$('modal').classList.contains('show')) showTitle(); } }
   }
   addEventListener('hashchange', route);
 
@@ -1447,12 +1463,564 @@
     const k = e.key.toLowerCase();
     if (k === 'escape') { ui.mode = null; ui.slot = null; render(); }
     else if (k === 'u' || (k === 'z' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); doUndo(); }
-    else if (k === 'e' && sc && D.canControl(S, sc)) act({ type: 'end', sid: sc.id });
-    else if (k === 's' && sc && D.canControl(S, sc)) act({ type: 'scavenge', sid: sc.id });
+    else if (k === 'e' && sc && canCtl(sc)) act({ type: 'end', sid: sc.id });
+    else if (k === 's' && sc && canCtl(sc)) act({ type: 'scavenge', sid: sc.id });
     else if (/^[1-9]$/.test(k)) { const b = $('actbar').querySelector('[data-key="' + k + '"]'); if (b && !b.disabled) b.click(); }
   });
 
   window.DZ_DEBUG = { state: () => S, render: () => { render(); flow(); }, set: s => { S = s; ui.preview = false; render(); flow(); } };
+
+  /* ---------- multi device: title, lobby, rooms, live play ---------- */
+  // Every device in a room runs the same engine. Moves go into one shared, numbered list of actions; each device
+  // applies them in the same order, so the boards stay identical (the dice come from the seed in the game state).
+  // Nobody's device is "the server": the list lives in the online database (Firebase), or in this browser's
+  // storage in local test mode.
+  const N = () => DZ_NET.db();
+  const NOW = () => Date.now();
+  // In local test mode each tab is its own "device", so names and the room to rejoin are kept per tab.
+  const ST = () => (DZ_NET.kind === 'local' ? sessionStorage : localStorage);
+  const myName = () => { try { return ST().getItem('deadzone.name') || ''; } catch (e) { return ''; } };
+  const RP = (p) => 'rooms/' + NR.rid + (p ? '/' + p : '');
+  const netRole = () => (NR && NR.members && NR.members[NR.uid] ? NR.members[NR.uid].role : 'spectator');
+  const netIsAdmin = () => !!(NR && NR.meta && NR.meta.admin === NR.uid);
+  const claimOf = x => (NR && NR.claims && NR.claims[x.id]) || 'bot';
+  const netHasBots = () => !!(S && NR && S.scav.some(x => !x.dead && !x.escaped && claimOf(x) === 'bot'));
+  function memberColor(uid) { const m = NR && NR.members && NR.members[uid]; return m ? PCOL[(m.c || 0) % PCOL.length] : '#9aa3ad'; }
+  function myColor() { return NR ? memberColor(NR.uid) : PCOL[0]; }
+  function isMine(x) { return NR ? netRole() === 'player' && claimOf(x) === NR.uid : x.owner === D.currentPlayer(S); }
+  function canCtl(sc) { return !!sc && D.canControl(S, sc) && (!NR || (isMine(sc) && !(NR.meta && NR.meta.paused))); }
+  function colorOf(x) { if (!NR) return PCOL[x.owner] || '#e8b13a'; const c = claimOf(x); return c === 'bot' ? '#9aa3ad' : memberColor(c); }
+  function ownerName(x) { if (!NR) return S.players[x.owner].name; const c = claimOf(x); if (c === 'bot') return 'Bot'; if (c === NR.uid) return 'You'; const m = NR.members && NR.members[c]; return m ? m.name : 'Someone'; }
+  function netTurnText() {
+    const live = S.scav.filter(x => !x.dead && !x.escaped);
+    if (NR.meta && NR.meta.paused) return ['Paused', 'The admin paused the game.'];
+    const waiting = [...new Set(live.filter(x => !x.done && !isMine(x)).map(ownerName))];
+    if (netRole() !== 'player') return ['Spectating', waiting.length ? 'Waiting on ' + waiting.join(', ') + '.' : 'Everyone is done; the Hollow move next.'];
+    const left = live.filter(x => isMine(x) && !x.done), mid = left.filter(x => x.acted).length;
+    if (!live.some(isMine)) return ['Watching', 'You have no scavengers in play. The admin can give you one.' + (waiting.length ? ' Waiting on ' + waiting.join(', ') + '.' : '')];
+    if (!left.length) return ['Done', 'All yours have ended.' + (waiting.length ? ' Waiting on ' + waiting.join(', ') + '.' : ' The Hollow move next.')];
+    return ['Your squad', left.length + ' still to act' + (mid ? ' (' + mid + ' mid-activation)' : '') + '. Everyone plays at once; press End activation when each is finished.' + (waiting.length ? ' Also waiting on ' + waiting.join(', ') + '.' : '')];
+  }
+
+  /* --- title screen --- */
+  function showTitle() {
+    let saved = null; try { saved = JSON.parse(ST().getItem('deadzone.room') || 'null'); } catch (e) {}
+    openModal('<div class="title"><h1>DEAD ZONE</h1><p>A co-op survival game in a city taken by the Hollow.</p></div>' +
+      '<div class="modes"><button class="primary" data-m="single"><b>Single device</b><small>Play here, alone or passing the screen around.</small></button>' +
+      '<button data-m="multi"><b>Multi device</b><small>Everyone on their own phone, tablet or computer. A TV can watch.</small></button>' +
+      (saved && saved.rid ? '<button data-m="rejoin"><b>Rejoin ' + esc(saved.name || 'your room') + '</b><small>Go back to the room you were in.</small></button>' : '') + '</div>',
+      { single: () => { closeModal(); showSetup(); }, multi: () => showMulti(), rejoin: () => showMulti(saved.rid) }, 'title');
+  }
+
+  /* --- connect, then name, then lobby --- */
+  async function showMulti(autoRid) {
+    openModal('<h2>Multi device</h2><p>Connecting\u2026</p>', {});
+    try { NR = null; await DZ_NET.connect(); }
+    catch (e) { return openModal('<h2>Multi device</h2><p>Couldn\u2019t reach the online service: ' + esc(e.message || e) + '</p><div class="btns"><button data-m="back">Back</button><button data-m="help">Setup help</button></div>', { back: showTitle, help: showNetHelp }); }
+    const go = () => (autoRid ? joinRoom(autoRid) : showLobby());
+    if (!myName()) return askName(go);
+    go();
+  }
+  function askName(then) {
+    openModal('<h2>Your name</h2><p>Shown to everyone in the room.</p><input id="nmIn" maxlength="20" value="' + esc(myName()) + '" autofocus aria-label="Your name"><div class="btns"><button class="primary" data-m="ok">OK</button><button data-m="back">Back</button></div>',
+      { ok: () => { const v = ($('nmIn').value || '').trim().slice(0, 20); if (!v) return toast('Type a name.'); try { ST().setItem('deadzone.name', v); } catch (e) {} then(); }, back: showTitle });
+    const i = $('nmIn'); if (i) i.addEventListener('keydown', e => { if (e.key === 'Enter') ui.handlers.ok(); });
+  }
+  function showNetHelp() {
+    openModal('<h2>Setting up multi device</h2><p>Multi device needs a free Firebase project (Google) so devices can reach each other. One-time setup, about 10 minutes:</p><ol class="steps">' +
+      '<li>Go to <b>console.firebase.google.com</b>, sign in, and <b>Create a project</b> (Analytics not needed).</li>' +
+      '<li><b>Build \u203a Authentication \u203a Get started</b>, then under Sign-in method turn on <b>Anonymous</b>.</li>' +
+      '<li><b>Build \u203a Realtime Database \u203a Create database</b>, pick a location, start in <b>locked mode</b>.</li>' +
+      '<li>In the database\u2019s <b>Rules</b> tab, paste the contents of <b>firebase-rules.json</b> (it\u2019s next to index.html) and <b>Publish</b>.</li>' +
+      '<li><b>Project settings \u203a Your apps \u203a Web (&lt;/&gt;)</b>, register an app, and copy the <code>firebaseConfig</code> object.</li>' +
+      '<li>Open <b>firebase-config.js</b> in your GitHub repo and replace <code>null</code> with that object, e.g. <code>window.DZ_FIREBASE = { apiKey: "\u2026", databaseURL: "\u2026", \u2026 };</code> (it must include <code>databaseURL</code>).</li>' +
+      '<li>Under Authentication \u203a Settings \u203a <b>Authorized domains</b>, add your GitHub Pages domain (e.g. <code>you.github.io</code>).</li></ol>' +
+      '<p class="hint">Until then, Multi device runs in <b>local test mode</b>: rooms are shared only between tabs of this one browser, which is handy for trying it out.</p>' +
+      '<div class="btns"><button class="primary" data-m="back">Back</button></div>', { back: () => (NR ? closeModal() : showLobby()) });
+  }
+
+  /* --- lobby --- */
+  function showLobby() {
+    stopLobby();
+    const local = DZ_NET.kind === 'local';
+    openModal('<h2>Lobby</h2>' + (local ? '<p class="warn">Local test mode: rooms are shared only between tabs of this browser. <a href="#" data-m="help">Set up real multi device</a></p>' : '') +
+      '<p>Playing as <b>' + esc(myName()) + '</b> \u00b7 <a href="#" data-m="rename">change</a></p>' +
+      '<h3>Rooms</h3><div id="lobbyList" class="rooms"><p class="hint">Looking for rooms\u2026</p></div>' +
+      '<h3>New room</h3><div class="newroom"><input id="rmName" maxlength="28" placeholder="Room name" aria-label="Room name" value="' + esc(myName() ? myName() + '\u2019s room' : 'Dead Zone') + '">' +
+      '<input id="rmPw" maxlength="28" placeholder="Password (optional)" aria-label="Password (optional)"><button class="primary" data-m="create">Create room</button></div>' +
+      '<div class="btns"><button data-m="back">Back</button></div>',
+      { create: createRoom, back: () => { stopLobby(); showTitle(); }, help: showNetHelp, rename: () => askName(showLobby),
+        join: v => joinRoom(v, 'player'), watch: v => joinRoom(v, 'spectator') });
+    ui.lobbyOff = N().on('lobby', L => {
+      const el = $('lobbyList'); if (!el) return;
+      const fresh = Object.entries(L || {}).filter(([, r]) => r && NOW() - (r.t || 0) < 20 * 60e3).sort((a, b) => (b[1].t || 0) - (a[1].t || 0));
+      el.innerHTML = fresh.length ? fresh.map(([rid, r]) => '<div class="room"><div><b>' + esc(r.name) + '</b>' + (r.lock ? ' <span title="Password">\uD83D\uDD12</span>' : '') +
+        '<small>' + esc(r.admin || '') + ' \u00b7 ' + (r.np || 0) + ' playing \u00b7 ' + (r.ns || 0) + ' watching \u00b7 ' + (r.status === 'playing' ? 'In game' + (r.op ? ': ' + esc(r.op) : '') : 'Setting up') + '</small></div>' +
+        '<button data-m="join" data-v="' + esc(rid) + '"' + (r.status === 'playing' ? ' title="Games in progress start you as a spectator"' : '') + '>' + (r.status === 'playing' ? 'Join (spectate)' : 'Join to play') + '</button><button data-m="watch" data-v="' + esc(rid) + '">Spectate</button></div>').join('')
+        : '<p class="hint">No open rooms. Make one below.</p>';
+    });
+  }
+  function stopLobby() { if (ui.lobbyOff) { ui.lobbyOff(); ui.lobbyOff = null; } }
+
+  async function createRoom() {
+    const name = ($('rmName').value || '').trim().slice(0, 28) || 'Dead Zone', pw = ($('rmPw').value || '').trim();
+    const rid = DZ_NET.newId(), uid = DZ_NET.uid;
+    const room = {
+      meta: { name, admin: uid, adminName: myName(), pw: pw ? DZ_NET.hashPw(pw, rid) : '', created: NOW(), status: 'setup' },
+      members: { [uid]: { name: myName(), role: 'player', c: 0, online: true, t: NOW() } },
+      setup: { op: (ui.cfg && ui.cfg.op) || C.ops[0].id, difficulty: 'standard', kit: true, picks: { rosa: true, dex: true, marlowe: true, tomas: true } }
+    };
+    stopLobby();
+    await N().set('rooms/' + rid, room);
+    await N().set('lobby/' + rid, { name, admin: myName(), lock: !!pw, status: 'setup', np: 1, ns: 0, t: NOW() });
+    enterRoom(rid);
+  }
+
+  async function joinRoom(rid, role) {
+    stopLobby();
+    const uid = DZ_NET.uid;
+    const meta = await N().get('rooms/' + rid + '/meta');
+    if (!meta) { try { ST().removeItem('deadzone.room'); } catch (e) {} toast('That room is gone.'); return showLobby(); }
+    const [mem, banned, members] = await Promise.all([N().get('rooms/' + rid + '/members/' + uid), N().get('rooms/' + rid + '/banned/' + uid), N().get('rooms/' + rid + '/members')]);
+    if (banned) { toast('You can\u2019t rejoin that room.'); return showLobby(); }
+    const doJoin = async () => {
+      // mid-game you come in as a spectator (the admin can bring you in); rejoining keeps your old seat
+      let r = mem ? mem.role : role || 'player';
+      if (!mem && meta.status === 'playing') r = 'spectator';
+      const used = new Set(Object.entries(members || {}).filter(([u]) => u !== uid).map(([, m]) => m.c));
+      let c = mem && mem.c != null ? mem.c : 0; if (!mem) while (used.has(c) && c < 24) c++;
+      await N().set('rooms/' + rid + '/members/' + uid, { name: myName(), role: r, c, online: true, t: mem ? mem.t : NOW() });
+      if (!mem && meta.status === 'playing' && role === 'player') toast('The game is already going: you\u2019re spectating. The admin can bring you in.');
+      enterRoom(rid);
+    };
+    if (meta.pw && !mem) {
+      openModal('<h2>' + esc(meta.name) + '</h2><p>This room has a password.</p><input id="pwIn" type="password" autofocus aria-label="Password"><div class="btns"><button class="primary" data-m="ok">Join</button><button data-m="back">Back</button></div>',
+        { ok: () => { if (DZ_NET.hashPw(($('pwIn').value || '').trim(), rid) !== meta.pw) return toast('Wrong password.'); doJoin(); }, back: showLobby });
+      const i = $('pwIn'); if (i) i.addEventListener('keydown', e => { if (e.key === 'Enter') ui.handlers.ok(); });
+      return;
+    }
+    doJoin();
+  }
+
+  /* --- inside a room --- */
+  function enterRoom(rid) {
+    leaveListeners();
+    NR = { rid, uid: DZ_NET.uid, meta: null, members: {}, claims: {}, setup: null, game: null, gid: null, next: 0, hi: 0, buf: new Map(), offs: [], bsteps: {} };
+    document.body.classList.add('net');
+    try { ST().setItem('deadzone.room', JSON.stringify({ rid, name: '' })); } catch (e) {}
+    history.replaceState(null, '', location.pathname + location.search + '#room=' + rid);
+    const db = N();
+    NR.offs.push(db.onConnected(on => { if (on && NR) { db.update(RP('members/' + NR.uid), { online: true }); db.onDisconnect(RP('members/' + NR.uid + '/online'), false); } }));
+    NR.offs.push(db.on(RP('meta'), m => {
+      if (!NR) return;
+      if (!m) { toast('The room was closed.'); return leaveRoom(true); }
+      const was = NR.meta; NR.meta = m;
+      try { ST().setItem('deadzone.room', JSON.stringify({ rid, name: m.name })); } catch (e) {}
+      if (m.status !== 'playing' && NR.gid) { NR.gid = null; stopLog(); }
+      if (was && was.paused !== m.paused) toast(m.paused ? 'The admin paused the game.' : 'The game is back on.');
+      netChanged();
+    }));
+    NR.offs.push(db.on(RP('members'), m => {
+      if (!NR) return;
+      NR.members = m || {};
+      if (!NR.members[NR.uid] && NR.meta) { toast('You were removed from the room.'); return leaveRoom(true); }
+      adminWatch(); netChanged();
+    }));
+    NR.offs.push(db.on(RP('claims'), c => { if (!NR) return; NR.claims = c || {}; netChanged(); }));
+    NR.offs.push(db.on(RP('setup'), s => { if (!NR) return; NR.setup = s; netChanged(); }));
+    NR.offs.push(db.on(RP('game'), g => { if (!NR) return; NR.game = g; if (g && g.gid !== NR.gid && NR.meta && NR.meta.status === 'playing') startNetGame(g); else netChanged(); }));
+    NR.beat = setInterval(() => { if (NR) db.update('lobby/' + NR.rid, { t: NOW() }); }, 120e3);
+    closeModal(); render();
+  }
+  function leaveListeners() {
+    if (!NR) return;
+    NR.offs.forEach(f => { try { f(); } catch (e) {} }); NR.offs = [];
+    stopLog(); clearInterval(NR.beat); clearTimeout(NR.adminT); clearTimeout(ui.botT);
+  }
+  async function leaveRoom(quiet) {
+    if (!NR) return showTitle();
+    const r = NR; leaveListeners(); NR = null;
+    document.body.classList.remove('net', 'spect', 'tv');
+    try { ST().removeItem('deadzone.room'); } catch (e) {}
+    history.replaceState(null, '', location.pathname + location.search);
+    if (!quiet) {
+      try {
+        N().cancelDisconnect('rooms/' + r.rid + '/members/' + r.uid + '/online');
+        // between games you leave for good; mid-game your seat (and scavengers) wait for you
+        if (r.meta && r.meta.status !== 'playing') await N().remove('rooms/' + r.rid + '/members/' + r.uid);
+        else await N().update('rooms/' + r.rid + '/members/' + r.uid, { online: false });
+      } catch (e) {}
+    }
+    S = previewGame(resolveOp(ui.cfg.op)); ui.preview = true; undo = [];
+    render(); showTitle();
+  }
+
+  // Keeps the lobby card current (the admin's device writes it) and hands admin on if the admin drops out.
+  function adminWatch() {
+    if (!NR || !NR.meta) return;
+    const M = NR.members, on = Object.entries(M).filter(([, m]) => m.online);
+    if (netIsAdmin()) {
+      const L = { name: NR.meta.name, admin: myName(), lock: !!NR.meta.pw, status: NR.meta.status, np: on.filter(([, m]) => m.role === 'player').length, ns: on.filter(([, m]) => m.role !== 'player').length, t: NOW(), op: NR.meta.opName || '' };
+      const k = JSON.stringify(L).replace(/"t":\d+,?/, '');
+      if (k !== NR.lobbyK) { NR.lobbyK = k; N().set('lobby/' + NR.rid, L); }
+    }
+    clearTimeout(NR.adminT);
+    const adm = M[NR.meta.admin];
+    if (!adm || !adm.online) {
+      NR.adminT = setTimeout(() => {
+        if (!NR) return;
+        const a = NR.members[NR.meta.admin]; if (a && a.online) return;
+        const first = Object.entries(NR.members).filter(([, m]) => m.online).sort((x, y) => (x[1].t || 0) - (y[1].t || 0))[0];
+        if (first && first[0] === NR.uid) { N().set(RP('meta/admin'), NR.uid).then(() => N().update(RP('meta'), { adminName: myName() })).catch(() => {}); toast('The admin left, so you are the admin now.'); }
+      }, 45e3);
+    }
+  }
+
+  // Something in the room changed: refresh what this device shows.
+  function netChanged() {
+    if (!NR || !NR.meta) return;
+    document.body.classList.toggle('spect', netRole() !== 'player');
+    if (NR.meta.status !== 'playing') {
+      const op = resolveOp((NR.setup && NR.setup.op) || ui.cfg.op);
+      if (!ui.preview || !S || S.opId !== op.id) { S = previewGame(op); ui.preview = true; undo = []; }
+      render();
+      if (!ui.roomMenu) showRoomSetup();
+      return;
+    }
+    if (!NR.gid) { if (NR.game && NR.game.gid) startNetGame(NR.game); return; }
+    render(); netBotSchedule();
+    if (!ui.busy) banner(NR.meta.paused ? 'Paused by the admin' : null);
+    if (ui.roomModal === 'members') showMembers();
+  }
+
+  /* --- room setup (before an op) --- */
+  function showRoomSetup() {
+    if (!NR || !NR.meta || NR.meta.status === 'playing') return;
+    if ($('modal').classList.contains('show') && !ui.roomSetupOpen) return;   // don't cover a help/password box
+    const adm = netIsAdmin(), st = NR.setup || {}, picks = st.picks || {}, role = netRole();
+    const ops = allOps(), op = resolveOp(st.op || C.ops[0].id), RR = rosterRule(op), UL = unlocked();
+    const players = Object.entries(NR.members).filter(([, m]) => m.role === 'player');
+    const memRow = ([u, m]) => '<span class="mem' + (m.online ? '' : ' off') + '" style="--pc:' + memberColor(u) + '">' + esc(m.name) + (u === NR.meta.admin ? ' \u2605' : '') + (u === NR.uid ? ' (you)' : '') + '<small>' + (m.role === 'player' ? 'player' : 'spectator') + (m.online ? '' : ' \u00b7 away') + '</small></span>';
+    const link = location.href.split('#')[0] + '#room=' + NR.rid;
+    let h = '<h2>' + esc(NR.meta.name) + '</h2><p class="hint">Room link: <code>' + esc(link) + '</code> \u00b7 <a href="#" data-m="qr">QR code</a>' + (DZ_NET.kind === 'local' ? ' \u00b7 local test mode' : '') + '</p>' +
+      '<h3>People</h3><div class="mems">' + Object.entries(NR.members).sort((a, b) => (a[1].t || 0) - (b[1].t || 0)).map(memRow).join('') + '</div>' +
+      '<div class="players" style="margin-top:6px">' + (role === 'player' ? '<button data-m="role" data-v="spectator">Switch to spectator</button>' : '<button data-m="role" data-v="player">Join as a player</button>') + '</div>';
+    h += '<h3>Op</h3>' + (adm ? '<div class="players">' + ops.map(o => '<button data-m="op" data-v="' + esc(o.id) + '" class="' + (o.id === op.id ? 'on' : '') + '">' + esc(o.name) + '</button>').join('') + '</div>' : '<p><b>' + esc(op.name) + '</b></p>') + '<p>' + esc(op.brief) + '</p>';
+    h += '<h3>Difficulty</h3>' + (adm ? '<div class="players">' + Object.keys(C.surgeDecks).map(k => '<button data-m="diff" data-v="' + k + '" class="' + ((st.difficulty || 'standard') === k ? 'on' : '') + '">' + esc(C.surgeDecks[k].name) + '</button>').join('') + '</div>' : '<p>' + esc(C.surgeDecks[st.difficulty || 'standard'].name) + '</p>') +
+      (adm ? '<div class="players" style="margin-top:6px"><button data-m="kit" data-v="1" class="' + (st.kit !== false ? 'on' : '') + '">Signature + dealt kit</button><button data-m="kit" data-v="0" class="' + (st.kit === false ? 'on' : '') + '">Signature only</button></div>' : '');
+    h += '<h3>Squad</h3><p class="hint">' + (adm ? 'Pick the scavengers and who plays each. Anyone left to "Bot" is played by the computer.' : 'Claim a scavenger to play it. Unclaimed ones are played by bots.') + '</p><div class="sq">';
+    ALLCH().forEach(r => {
+      const on = !!picks[r.id] || RR.req.includes(r.id), why = RR.saved.has(r.id) ? 'Rescued on this op' : RR.ex.has(r.id) ? 'Not on this op' : !UL.has(r.id) ? 'Locked' : '';
+      if (!adm && !on) return;
+      const cl = NR.claims[r.id], who = cl && cl !== 'bot' ? NR.members[cl] : null;
+      h += '<div class="sqr' + (on ? ' on' : '') + (why ? ' off' : '') + '" style="--pc:' + (who ? memberColor(cl) : '#9aa3ad') + '"><span class="av">' + DZ_ART.portrait(r) + '</span><span><b>' + esc(r.name) + '</b><small>' + esc(why || r.role) + '</small></span>';
+      if (adm) {
+        h += '<button data-m="pick" data-v="' + r.id + '" class="' + (on ? 'on' : '') + '"' + (why || RR.req.includes(r.id) ? ' disabled' : '') + '>' + (on ? 'In' : 'Out') + '</button>';
+        if (on) h += '<span class="assign">' + players.map(([u, m]) => '<button data-m="assign" data-v="' + r.id + '|' + u + '" class="' + (cl === u ? 'on' : '') + '" style="--pc:' + memberColor(u) + '">' + esc(m.name) + '</button>').join('') +
+          '<button data-m="assign" data-v="' + r.id + '|bot" class="' + (!cl || cl === 'bot' ? 'on' : '') + '">Bot</button></span>';
+      } else {
+        h += '<span class="assign">' + (who ? esc(who.name) : 'Bot') + '</span>';
+        if (role === 'player' && (!cl || cl === 'bot')) h += '<button data-m="claim" data-v="' + r.id + '">Claim</button>';
+        else if (cl === NR.uid) h += '<button data-m="release" data-v="' + r.id + '">Release</button>';
+      }
+      h += '</div>';
+    });
+    h += '</div><div class="btns">' + (adm ? '<button class="primary" data-m="start">Start the op</button>' : '<p class="hint" style="margin:0">Waiting for ' + esc(NR.meta.adminName || 'the admin') + ' to start.</p>') +
+      '<button data-m="rules">Rules</button><button data-m="leave">Leave room</button>' + (adm ? '<button data-m="close">Close room</button>' : '') + '</div>';
+    const keep = focusKey();
+    ui.roomSetupOpen = true;
+    openModal(h, {
+      role: v => N().update(RP('members/' + NR.uid), { role: v }).then(() => { if (v === 'spectator') Object.keys(NR.claims).forEach(k => { if (NR.claims[k] === NR.uid) N().set(RP('claims/' + k), 'bot'); }); }),
+      op: v => { const o = resolveOp(v); N().update(RP('setup'), { op: v, opData: C.ops.includes(o) ? null : o }); },
+      diff: v => N().update(RP('setup'), { difficulty: v }),
+      kit: v => N().update(RP('setup'), { kit: v === '1' }),
+      pick: v => N().set(RP('setup/picks/' + v), picks[v] ? null : true),
+      assign: v => { const [sid, u] = v.split('|'); N().set(RP('claims/' + sid), u); },
+      claim: v => N().set(RP('claims/' + v), NR.uid),
+      release: v => N().remove(RP('claims/' + v)),
+      start: () => netStart(),
+      rules: () => { ui.roomSetupOpen = false; showRules(); },
+      qr: () => { ui.roomSetupOpen = false; showRoomLink(); },
+      leave: () => { ui.roomSetupOpen = false; leaveRoom(); },
+      close: () => confirmClose()
+    }, 'wide');
+    restoreFocus(keep);
+  }
+
+  // Keep a remote/keyboard user's place when a screen redraws.
+  function focusKey() { const a = document.activeElement; return a && a.dataset && (a.dataset.m ? 'm:' + a.dataset.m + '|' + (a.dataset.v || '') : a.id ? 'id:' + a.id : null); }
+  function restoreFocus(k) {
+    if (!k) return;
+    let el = null;
+    if (k.startsWith('id:')) el = $(k.slice(3));
+    else { const [m, v] = k.slice(2).split('|'); el = [...$('mbox').querySelectorAll('[data-m="' + m + '"]')].find(e => (e.dataset.v || '') === v); }
+    if (el) el.focus({ preventScroll: true });
+  }
+
+  async function netStart() {
+    const st = NR.setup || {}, op = st.opData || resolveOp(st.op || C.ops[0].id), RR = rosterRule(op);
+    const ids = ALLCH().map(r => r.id).filter(id => (st.picks || {})[id] || RR.req.includes(id)).filter(id => !RR.ex.has(id));
+    if (!ids.length) return toast('Pick at least one scavenger.');
+    const gid = DZ_NET.newId(), upd = {};
+    ids.forEach(id => { const c = NR.claims[id]; if (!c || (c !== 'bot' && (!NR.members[c] || NR.members[c].role !== 'player'))) upd['claims/' + id] = 'bot'; });
+    upd.game = { gid, start: { op: op.id, opData: C.ops.includes(op) ? null : op, players: [{ name: 'Squad' }], picks: ids.map(id => ({ id, owner: 0 })), difficulty: st.difficulty || 'standard', kit: st.kit !== false, seed: (Math.random() * 4294967295) >>> 0 } };
+    upd.logs = null;
+    upd['meta/status'] = 'playing'; upd['meta/opName'] = op.name.replace(/^Op \d+ \u2014 /, ''); upd['meta/paused'] = false;
+    await N().update(RP(''), upd);
+  }
+
+  /* --- the game itself --- */
+  function startNetGame(g) {
+    stopLog();
+    NR.gid = g.gid; NR.next = 0; NR.hi = 0; NR.buf = new Map(); NR.bsteps = {}; NR.botPending = false; ui.pending = false;
+    const st = Object.assign({}, g.start);
+    if (st.opData) st.opData = JSON.parse(JSON.stringify(st.opData));
+    S = D.newGame(st);
+    undo = []; ui.preview = false; ui.sel = null; ui.mode = null; ui.slot = null; ui.rollId = null; ui.botWhy = '';
+    ui.roomSetupOpen = false; closeModal();
+    // catch up on everything already played (fast, no animation), then follow along live
+    N().get(RP('logs/' + g.gid)).then(L => {
+      if (!NR || NR.gid !== g.gid) return;
+      const keys = Object.keys(L || {}).sort();
+      keys.forEach(k => { const n = +k.slice(1); if (n === NR.next) { applyEntry(L[k]); NR.next++; while (S.phase === 'hollows') D.hollowStep(S); } });
+      NR.hi = NR.next;
+      S.fx = []; ui.rollId = S.lastRoll && S.lastRoll.id;
+      NR.logOff = N().onChildAdded(RP('logs/' + g.gid), DZ_NET.logKey(NR.next), onEntry);
+      render();
+      if (NR.next === 0 && netRole() === 'player') showBrief(() => flow()); else flow();
+    });
+  }
+  function stopLog() { if (NR && NR.logOff) { NR.logOff(); NR.logOff = null; } }
+  function onEntry(key, e) {
+    if (!NR || !e) return;
+    const n = +key.slice(1);
+    NR.hi = Math.max(NR.hi, n + 1);
+    if (n < NR.next) return;
+    NR.buf.set(n, e);
+    if (!ui.busy) flowNet();
+  }
+  // Apply one shared entry. Every device does exactly this, in the same order, so they all end up in the same state.
+  function applyEntry(e) {
+    const mine = e.by === NR.uid;
+    if (mine) { ui.pending = false; if (e.k === 'bot') NR.botPending = false; }
+    if (e.k === 'undo') {
+      const top = undo[undo.length - 1];
+      if (top && top.by === e.by) { S = JSON.parse(undo.pop().st); hideCombat(); ui.rollId = S.lastRoll && S.lastRoll.id; }
+      return;
+    }
+    const before = JSON.stringify(S);
+    let err;
+    if (e.k === 'bot') {
+      err = DZ_BOT.step(S, { action: e.a, choice: !!e.choice, sid: e.sid });
+      if (!err && e.why) { S.log.push({ r: S.round, m: '\u25B8 ' + e.why, k: 'bot' }); ui.botWhy = e.why; }
+    } else err = D.apply(S, e.a);
+    if (err) return;   // refused here means refused everywhere: the state didn't change
+    recordUndo(e.k === 'bot' && e.choice ? null : e.a, before, 0, e.by);
+    if (mine && e.k !== 'bot') { hideCombat(); if (e.a.type !== 'swap') ui.slot = null; ui.mode = null; }
+  }
+  function flowNet() {
+    if (!S || !NR || !NR.gid) return;
+    clearTimeout(ui.botT);
+    if (ui.busy) return;
+    let any = false;
+    while (NR.buf.has(NR.next) && !ui.busy) {
+      const e = NR.buf.get(NR.next); NR.buf.delete(NR.next); NR.next++;
+      applyEntry(e); any = true;
+      if (S.phase !== 'players') break;
+    }
+    if (any) {
+      render(); fx();
+      if (S.lastRoll && S.lastRoll.id && S.lastRoll.id !== ui.rollId) { ui.rollId = S.lastRoll.id; showCombat(S.lastRoll); }
+    }
+    if (S.phase === 'won' || S.phase === 'lost') { render(); return showOverNet(); }
+    if (S.phase === 'hollows') return runHollows();
+    if (S.queue.length) {
+      const q = S.queue[0], sc = D.getScav(S, q.sid);
+      if (sc && isMine(sc)) { if (!$('modal').classList.contains('show') || ui.choiceOpen !== JSON.stringify(q)) { ui.choiceOpen = JSON.stringify(q); showChoice(); } }
+    } else ui.choiceOpen = null;
+    autoSelect(); render(); netBotSchedule();
+    banner(NR.meta && NR.meta.paused ? 'Paused by the admin' : null);
+  }
+
+  // A move from this device: check it against our copy, then put it in the shared list (it comes back to us like everyone else's).
+  function netAct(a) {
+    if (ui.busy || !S || ui.preview) return false;
+    if (netRole() !== 'player') { toast('Spectators can\u2019t act.'); return false; }
+    if (NR.meta && NR.meta.paused) { toast('The admin paused the game.'); return false; }
+    if (ui.pending) return false;
+    const sc = a.sid != null ? D.getScav(S, a.sid) : (S.queue[0] && D.getScav(S, S.queue[0].sid));
+    if (sc && !isMine(sc)) { toast(sc.name + ' is played by ' + ownerName(sc) + '.'); return false; }
+    const t = JSON.parse(JSON.stringify(S)), err = D.apply(t, a);
+    if (err) { toast(err); return false; }
+    ui.pending = true; clearTimeout(ui.pendT); ui.pendT = setTimeout(() => { ui.pending = false; }, 6000);
+    netPost({ k: 'act', a, by: NR.uid });
+    return true;
+  }
+  function netUndo() {
+    const top = undo[undo.length - 1];
+    if (!top || top.by !== NR.uid || ui.busy) return toast('Nothing of yours to undo.');
+    netPost({ k: 'undo', by: NR.uid });
+  }
+  // Claim the next free slot in the list. If someone else got there first, try the one after.
+  async function netPost(e) {
+    const gid = NR.gid;
+    e.t = NOW();
+    for (let n = Math.max(NR.hi, NR.next), tries = 0; tries < 40; n++, tries++) {
+      if (!NR || NR.gid !== gid) return;
+      const ok = await N().transaction(RP('logs/' + gid + '/' + DZ_NET.logKey(n)), cur => (cur == null ? e : undefined));
+      if (ok) return;
+    }
+    ui.pending = false; NR.botPending = false; toast('Couldn\u2019t send that move. Try again.');
+  }
+
+  // The admin's device plays the bots' scavengers (everyone else just sees their moves arrive).
+  function netBotSchedule() {
+    clearTimeout(ui.botT);
+    if (!NR || !NR.gid || !netIsAdmin() || ui.botPaused || NR.botPending || ui.busy || (NR.meta && NR.meta.paused)) return;
+    if (S.phase !== 'players' || NR.buf.size) return;
+    const q = S.queue[0];
+    if (q ? claimOf(D.getScav(S, q.sid) || {}) !== 'bot' : !S.scav.some(x => claimOf(x) === 'bot' && D.canControl(S, x))) return;
+    ui.botT = setTimeout(netBotTick, BOT_SPEED[ui.botSpeed || 'normal']);
+  }
+  function netBotTick() {
+    if (!NR || !NR.gid || !netIsAdmin() || ui.busy || NR.botPending || S.phase !== 'players' || NR.buf.size) return;
+    const t = JSON.parse(JSON.stringify(S));
+    t.scav.forEach(x => { x.botSteps = NR.bsteps[x.id] || 0; });
+    const mv = DZ_BOT.next(t, x => claimOf(x) === 'bot');
+    t.scav.forEach(x => { NR.bsteps[x.id] = x.botSteps || 0; });
+    if (!mv || mv.hollows) return;
+    if (mv.choice && claimOf(D.getScav(S, mv.sid) || {}) !== 'bot') return;
+    const sc = D.getScav(S, mv.sid);
+    NR.botPending = true;
+    netPost({ k: 'bot', a: mv.action, choice: !!mv.choice, sid: mv.sid, why: mv.choice ? mv.why : (sc ? sc.name + ' ' : '') + mv.why, by: NR.uid });
+  }
+
+  function showOverNet() {
+    if (ui.overShown === NR.gid) return;
+    ui.overShown = NR.gid;
+    const won = S.phase === 'won', g = won && S.grade && C.grades.find(x => x.id === S.grade), adm = netIsAdmin();
+    openModal((g ? '<div class="grade">' + g.id + '</div>' : '') + '<h2 style="color:' + (won ? '#b6e39a' : 'var(--blood)') + '">' + (won ? 'Op complete' + (g ? ' \u2014 ' + esc(g.label) : '') : 'Op failed') + '</h2><p>' + esc(S.result) + '</p>' +
+      '<p>' + S.round + ' round' + (S.round === 1 ? '' : 's') + ' \u00b7 ' + (S.kills || 0) + ' Hollow put down \u00b7 ' + S.crates.filter(c => c.taken).length + '/' + S.cratesNeeded + ' crates</p>' +
+      '<div class="btns">' + (adm ? '<button class="primary" data-m="again">Play again, same squad</button><button data-m="setup">New setup</button>' : '<p class="hint" style="margin:0">The admin picks what\u2019s next.</p>') + '<button data-m="close">Look at the board</button></div>',
+      { again: () => netStart(), setup: () => N().update(RP(''), { 'meta/status': 'setup', game: null, logs: null }), close: closeModal });
+  }
+
+  /* --- room menu (top bar) --- */
+  function toggleRoomMenu() {
+    const m = $('roomMenu');
+    if (!m.hidden) { m.hidden = true; ui.roomMenu = false; return; }
+    const adm = netIsAdmin(), role = netRole(), playing = NR.meta && NR.meta.status === 'playing', tv = document.body.classList.contains('tv');
+    const items = [];
+    if (adm && playing) items.push(['pause', NR.meta.paused ? 'Resume the game' : 'Pause the game'], ['restart', 'Restart this op'], ['setup', 'New setup']);
+    items.push(['members', adm ? 'Players & roles\u2026' : 'Who\u2019s here\u2026']);
+    if (!playing) items.push(['roomsetup', 'Room setup']);
+    if (role === 'player') items.push(['spect', 'Switch to spectator']);
+    else if (!playing) items.push(['play', 'Join as a player']);
+    items.push(['tv', tv ? 'Normal layout' : 'TV layout'], ['link', 'Room link & QR code'], ['resync', 'Resync the board']);
+    if (adm) items.push(['pw', NR.meta.pw ? 'Change password' : 'Set a password'], ['close', 'Close room']);
+    items.push(['leave', 'Leave room']);
+    m.innerHTML = '<div class="rmh">' + esc(NR.meta ? NR.meta.name : '') + (adm ? ' \u00b7 admin' : '') + '</div>' + items.map(([k, t]) => '<button data-rm="' + k + '">' + esc(t) + '</button>').join('');
+    m.hidden = false; ui.roomMenu = true;
+    const f = m.querySelector('button'); if (f) f.focus();
+  }
+  function onRoomMenu(k) {
+    $('roomMenu').hidden = true; ui.roomMenu = false;
+    const db = N();
+    if (k === 'pause') db.update(RP('meta'), { paused: !NR.meta.paused });
+    else if (k === 'restart') confirmBox('Restart this op?', 'Everyone starts over with the same squad.', () => netStart());
+    else if (k === 'setup') confirmBox('Back to setup?', 'This ends the current game for everyone.', () => db.update(RP(''), { 'meta/status': 'setup', game: null, logs: null }));
+    else if (k === 'members') showMembers();
+    else if (k === 'roomsetup') showRoomSetup();
+    else if (k === 'spect') db.update(RP('members/' + NR.uid), { role: 'spectator' });
+    else if (k === 'play') db.update(RP('members/' + NR.uid), { role: 'player' });
+    else if (k === 'tv') { document.body.classList.toggle('tv'); sizeBoard(); render(); }
+    else if (k === 'link') showRoomLink();
+    else if (k === 'resync') { if (NR.game) startNetGame(NR.game); }
+    else if (k === 'pw') showPassword();
+    else if (k === 'close') confirmClose();
+    else if (k === 'leave') leaveRoom();
+  }
+  function confirmBox(title, text, yes) {
+    openModal('<h2>' + esc(title) + '</h2><p>' + esc(text) + '</p><div class="btns"><button class="primary" data-m="yes">Yes</button><button data-m="no">Cancel</button></div>', { yes: () => { closeModal(); yes(); }, no: () => { closeModal(); netChanged(); } });
+  }
+  function confirmClose() {
+    confirmBox('Close the room?', 'Everyone is sent back to the title screen and the room is deleted.', async () => {
+      const rid = NR.rid; await N().remove('lobby/' + rid); await N().remove('rooms/' + rid);
+    });
+  }
+  function showPassword() {
+    openModal('<h2>Room password</h2><p>Leave it empty for no password. People already in the room stay in.</p><input id="pwNew" maxlength="28" aria-label="New password"><div class="btns"><button class="primary" data-m="ok">Save</button><button data-m="no">Cancel</button></div>',
+      { ok: () => { const v = ($('pwNew').value || '').trim(); N().update(RP('meta'), { pw: v ? DZ_NET.hashPw(v, NR.rid) : '' }); N().update('lobby/' + NR.rid, { lock: !!v }); closeModal(); toast(v ? 'Password set.' : 'Password removed.'); }, no: closeModal });
+  }
+  function showRoomLink() {
+    const link = location.href.split('#')[0] + '#room=' + NR.rid;
+    openModal('<h2>Join ' + esc(NR.meta.name) + '</h2><p>Scan with a phone, or open this link:</p><div id="qrBox" class="qr"></div><p><code class="lnk">' + esc(link) + '</code></p>' +
+      (DZ_NET.kind === 'local' ? '<p class="warn">Local test mode: the link only works in other tabs of this browser.</p>' : '') +
+      '<div class="btns"><button class="primary" data-m="copy">Copy link</button><button data-m="no">Close</button></div>',
+      { copy: () => { try { navigator.clipboard.writeText(link); toast('Link copied.'); } catch (e) { toast(link); } }, no: () => { closeModal(); netChanged(); } });
+    const draw = () => { const el = $('qrBox'); if (el && window.QRCode) { el.innerHTML = ''; new QRCode(el, { text: link, width: 220, height: 220, colorDark: '#111', colorLight: '#fff' }); } };
+    if (window.QRCode) draw();
+    else { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js'; s.onload = draw; s.onerror = () => { const el = $('qrBox'); if (el) el.textContent = '(QR code unavailable offline)'; }; document.head.appendChild(s); }
+  }
+
+  // People in the room. The admin can move people between player and spectator, hand over scavengers, pass admin on, or remove someone.
+  function showMembers() {
+    ui.roomModal = 'members';
+    const adm = netIsAdmin(), M = NR.members, playing = NR.meta.status === 'playing';
+    const rows = Object.entries(M).sort((a, b) => (a[1].t || 0) - (b[1].t || 0)).map(([u, m]) => {
+      let r = '<div class="mrow" style="--pc:' + memberColor(u) + '"><span class="mem' + (m.online ? '' : ' off') + '">' + esc(m.name) + (u === NR.meta.admin ? ' \u2605' : '') + (u === NR.uid ? ' (you)' : '') + '<small>' + (m.role === 'player' ? 'player' : 'spectator') + (m.online ? '' : ' \u00b7 away') + '</small></span>';
+      if (adm) {
+        r += '<button data-m="mrole" data-v="' + u + '">' + (m.role === 'player' ? 'Make spectator' : 'Make player') + '</button>';
+        if (u !== NR.uid) r += '<button data-m="madmin" data-v="' + u + '">Make admin</button><button data-m="kick" data-v="' + u + '">Remove</button>';
+      }
+      return r + '</div>';
+    }).join('');
+    let sq = '';
+    if (playing && S && !ui.preview) {
+      const players = Object.entries(M).filter(([, m]) => m.role === 'player');
+      sq = '<h3>Scavengers</h3><div class="sq">' + S.scav.filter(x => !x.dead && !x.escaped).map(x => {
+        const cl = claimOf(x);
+        return '<div class="sqr on" style="--pc:' + colorOf(x) + '"><span class="av">' + DZ_ART.portrait(x) + '</span><span><b>' + esc(x.name) + '</b><small>' + esc(ownerName(x)) + '</small></span>' +
+          (adm ? '<span class="assign">' + players.map(([u, m]) => '<button data-m="give" data-v="' + x.id + '|' + u + '" class="' + (cl === u ? 'on' : '') + '" style="--pc:' + memberColor(u) + '">' + esc(m.name) + '</button>').join('') +
+            '<button data-m="give" data-v="' + x.id + '|bot" class="' + (cl === 'bot' ? 'on' : '') + '">Bot</button></span>' : '') + '</div>';
+      }).join('') + '</div>';
+    }
+    const keep = focusKey();
+    openModal('<h2>' + (adm ? 'Players & roles' : 'Who\u2019s here') + '</h2><div class="mlist">' + rows + '</div>' + sq + '<div class="btns"><button class="primary" data-m="no">Done</button></div>', {
+      mrole: u => { const m = M[u]; const to = m.role === 'player' ? 'spectator' : 'player'; N().update(RP('members/' + u), { role: to }); if (to === 'spectator') Object.keys(NR.claims).forEach(k => { if (NR.claims[k] === u) N().set(RP('claims/' + k), 'bot'); }); },
+      madmin: u => confirmBox('Make ' + M[u].name + ' the admin?', 'They get this menu; you become a regular member.', () => N().update(RP('meta'), { admin: u, adminName: M[u].name })),
+      kick: u => confirmBox('Remove ' + M[u].name + '?', 'Their scavengers go to bots. They can\u2019t rejoin this room.', () => { const up = { ['banned/' + u]: true, ['members/' + u]: null }; Object.keys(NR.claims).forEach(k => { if (NR.claims[k] === u) up['claims/' + k] = 'bot'; }); N().update(RP(''), up); }),
+      give: v => { const [sid, u] = v.split('|'); N().set(RP('claims/' + sid), u); },
+      no: () => { closeModal(); netChanged(); }
+    }, 'wide');
+    ui.roomModal = 'members';
+    restoreFocus(keep);
+  }
+
+  /* --- TV remotes and keyboards: arrow keys move between buttons, Enter presses --- */
+  document.addEventListener('keydown', e => {
+    if (!/^Arrow(Up|Down|Left|Right)$/.test(e.key)) return;
+    const a = document.activeElement;
+    if (a && (a.matches('input[type=text],input:not([type]),input[type=password],textarea,select') || a.isContentEditable)) return;
+    const scope = $('modal').classList.contains('show') ? $('mbox') : !$('roomMenu').hidden ? $('roomMenu') : document;
+    const cands = [...scope.querySelectorAll('button:not([disabled]),a[href],input,select,[tabindex="0"]')].filter(el => el.offsetParent !== null);
+    if (!cands.length) return;
+    e.preventDefault();
+    if (!a || a === document.body || !scope.contains(a)) { cands[0].focus(); return; }
+    const r = a.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const dir = e.key.slice(5);
+    let best = null, bd = Infinity;
+    cands.forEach(el => {
+      if (el === a) return;
+      const q = el.getBoundingClientRect(), x = q.left + q.width / 2, y = q.top + q.height / 2, dx = x - cx, dy = y - cy;
+      const ok = dir === 'Right' ? dx > 4 : dir === 'Left' ? dx < -4 : dir === 'Down' ? dy > 4 : dy < -4;
+      if (!ok) return;
+      const main = dir === 'Left' || dir === 'Right' ? Math.abs(dx) : Math.abs(dy), side = dir === 'Left' || dir === 'Right' ? Math.abs(dy) : Math.abs(dx);
+      const d = main + side * 2.5;
+      if (d < bd) { bd = d; best = el; }
+    });
+    if (best) { best.focus(); best.scrollIntoView({ block: 'nearest' }); }
+  });
 
   /* ---------- boot ---------- */
   function start(data) {
@@ -1469,7 +2037,8 @@
     S = previewGame(resolveOp(ui.cfg.op));
     ui.preview = true;
     render();
-    showSetup();
+    const m = /^#room=([\w-]+)/.exec(location.hash);
+    if (m) showMulti(m[1]); else showTitle();
   }
   window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
 }

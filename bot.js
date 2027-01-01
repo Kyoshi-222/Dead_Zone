@@ -1,4 +1,4 @@
-/* Dead Zone — bots v0.26.1
+/* Dead Zone — bots v0.27.2
    Simple, readable bots for watching the flow of an op and for testing ops in bulk.
    A bot never cheats: it only uses DZ.options() and the same actions a player can take, and it says why it
    did each thing. It plays sensibly but simply — it grabs objectives, fights what's in reach, heals, keeps
@@ -623,16 +623,17 @@
   }
 
   /* The next thing to do in this state, for whoever's turn it is: {action, why, sid} or {hollows:true}. */
-  function next(s) {
-    const d = D();
+  // only (optional): a test for which scavengers the bot may play (multi-device rooms give some to bots, some to people)
+  function next(s, only) {
+    const d = D(), may = x => !!x && d.canControl(s, x) && (!only || only(x));
     if (s.phase === 'won' || s.phase === 'lost') return null;
     if (s.queue.length) return Object.assign(choose(s), { sid: s.queue[0].sid, choice: true });
     if (s.phase === 'hollows') return { hollows: true };
     const P = d.currentPlayer(s);
-    let sc = s.active != null && d.canControl(s, d.getScav(s, s.active)) ? d.getScav(s, s.active) : null;
+    let sc = s.active != null && may(d.getScav(s, s.active)) ? d.getScav(s, s.active) : null;
     if (!sc) {
       // braced pushers go last so their friends can come and join them; then whoever is in the most danger
-      const ready = s.scav.filter(x => d.canControl(s, x));
+      const ready = s.scav.filter(may);
       ready.sort((a, b) => (a.brace ? 1 : 0) - (b.brace ? 1 : 0) || d.hollowsIn(s, b.cell).length - d.hollowsIn(s, a.cell).length);
       sc = ready[0];
       if (!sc) return null;

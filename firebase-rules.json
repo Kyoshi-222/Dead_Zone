@@ -1,0 +1,38 @@
+{
+  "rules": {
+    "lobby": {
+      ".read": "auth != null",
+      "$rid": {
+        ".write": "auth != null && (!data.exists() || root.child('rooms').child($rid).child('members').child(auth.uid).exists())"
+      }
+    },
+    "rooms": {
+      "$rid": {
+        ".read": "auth != null",
+        ".write": "auth != null && (!data.exists() || data.child('meta').child('admin').val() === auth.uid)",
+        "meta": {
+          "admin": {
+            ".write": "auth != null && root.child('rooms').child($rid).child('members').child(auth.uid).exists() && root.child('rooms').child($rid).child('members').child(data.val()).child('online').val() !== true"
+          }
+        },
+        "members": {
+          "$uid": {
+            ".write": "auth != null && (($uid === auth.uid && !root.child('rooms').child($rid).child('banned').child(auth.uid).exists()) || root.child('rooms').child($rid).child('meta').child('admin').val() === auth.uid)"
+          }
+        },
+        "claims": {
+          "$sid": {
+            ".write": "auth != null && (root.child('rooms').child($rid).child('meta').child('admin').val() === auth.uid || ((!data.exists() || data.val() === 'bot' || data.val() === auth.uid) && (!newData.exists() || newData.val() === auth.uid || (data.val() === auth.uid && newData.val() === 'bot'))))"
+          }
+        },
+        "logs": {
+          "$gid": {
+            "$n": {
+              ".write": "auth != null && !data.exists() && root.child('rooms').child($rid).child('members').child(auth.uid).child('role').val() === 'player'"
+            }
+          }
+        }
+      }
+    }
+  }
+}

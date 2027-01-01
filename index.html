@@ -49,6 +49,45 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 .heatchip{display:inline-block;padding:2px 8px;border-radius:6px;color:#140f0c;font-weight:700}
 .top .sp{flex:1}
 .top nav{display:flex;gap:8px;flex-wrap:wrap}
+/* multi device */
+#bRoom{display:none}body.net #bRoom{display:inline-block}body.net #bNew,body.net #bEdit{display:none}
+.rmwrap{position:relative}
+.roommenu{position:absolute;right:0;top:calc(100% + 6px);z-index:60;min-width:230px;display:flex;flex-direction:column;gap:4px;padding:8px;background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--blood);border-radius:10px;box-shadow:0 10px 30px #000a}
+.roommenu[hidden]{display:none}
+.roommenu button{text-align:left;min-height:40px}
+.roommenu .rmh{font:700 15px "Barlow Condensed";color:var(--mute);padding:2px 4px 6px;border-bottom:1px solid var(--line);margin-bottom:2px}
+.mbox.wide{width:min(980px,100%)}
+.mbox.title{text-align:center}
+.mbox .title h1{font:800 clamp(54px,12vw,110px)/.9 "Barlow Condensed";letter-spacing:.04em;margin:8px 0 6px;color:#f1e6d2;text-shadow:0 0 30px #8a1c1c}
+.mbox .modes{display:grid;gap:12px;margin-top:18px;text-align:left}
+.mbox .modes button{display:flex;flex-direction:column;gap:3px;padding:14px 16px;font-size:20px}
+.mbox .modes small{font:500 14px Barlow,sans-serif;color:var(--mute)}
+.mbox .warn{background:#5a3a1433;border:1px solid #a8742e;border-radius:8px;padding:8px 10px;color:#f0c98a}
+.mbox .rooms{display:grid;gap:8px}
+.mbox .room{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#0000002e;border:1px solid var(--line);border-radius:10px}
+.mbox .room>div{flex:1;min-width:0}.mbox .room small{display:block;color:var(--mute)}
+.mbox .newroom{display:flex;gap:8px;flex-wrap:wrap}.mbox .newroom input{flex:1 1 180px}
+.mbox input{min-height:40px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#0006;color:inherit;font:inherit}
+.mbox .mems{display:flex;flex-wrap:wrap;gap:6px}
+.mem{display:inline-flex;flex-direction:column;padding:5px 10px;border-radius:8px;border:1px solid var(--pc,#777);border-left-width:5px;background:#0003;font-weight:700}
+.mem small{font-weight:500;color:var(--mute)}.mem.off{opacity:.55}
+.mbox .mlist{display:grid;gap:6px}.mbox .mrow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.mbox .mrow .mem{flex:1 1 180px;--pc:inherit}
+.mbox .sq{display:grid;gap:6px}
+.mbox .sqr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:10px;border:1px solid var(--line);border-left:5px solid var(--pc,#777);background:#0002}
+.mbox .sqr:not(.on){opacity:.6}.mbox .sqr.off{opacity:.35}
+.mbox .sqr .av{width:40px;height:40px;flex:none}.mbox .sqr .av svg{width:100%;height:100%}
+.mbox .sqr>span:nth-child(2){flex:1 1 120px;display:flex;flex-direction:column}.mbox .sqr small{color:var(--mute)}
+.mbox .sqr .assign{display:flex;gap:4px;flex-wrap:wrap}
+.mbox .sqr .assign button.on{border-color:var(--pc,#e8b13a);box-shadow:0 0 0 1px var(--pc,#e8b13a)}
+.mbox ol.steps li{margin-bottom:6px}
+.mbox .qr{display:grid;place-items:center;margin:10px auto;padding:12px;background:#fff;border-radius:10px;width:max-content;min-width:244px;min-height:244px;color:#111}
+.mbox code.lnk,.mbox p.hint code{word-break:break-all}
+/* spectators don't get the action bar; TV layout gives the board the whole screen */
+body.spect #actbar,body.spect #bUndo{display:none}
+body.tv .side,body.tv #hint,body.tv #keybox{display:none}
+body.tv main.game{grid-template-columns:1fr !important}
+/* remote-friendly focus */
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #f0c75e;outline-offset:2px}
 /* turn, bot controls and zoom live in the top bar, right of New game; they take a row of their own when the bar is narrow */
 .top .topctl{flex:0 0 auto;margin-left:auto;min-width:0;flex-wrap:nowrap}
 /* turn info sits right under the map, full text, wrapping if it needs to */
@@ -76,6 +115,7 @@ body.editing .top .topctl{display:none}
     <button id="bEdit">Op editor</button>
     <button id="bRules">Rules</button>
     <button id="bNew">New game</button>
+    <span class="rmwrap"><button id="bRoom" aria-haspopup="true">Room ▾</button><div id="roomMenu" class="roommenu" role="menu" hidden></div></span>
   </nav>
   <div class="zoombar topctl"><span class="botbar" id="botctl" role="group" aria-label="Bot controls" hidden></span><span class="zgrp" role="group" aria-label="Map zoom"><button id="zOut" title="Zoom out">−</button><button id="zFit" title="Fit the whole map">Fit</button><button id="zIn" title="Zoom in">+</button></span></div>
 </header>
@@ -537,6 +577,8 @@ body.editing .top .stat{display:none}
 <script src="art.js"></script>
 <script src="editor.js"></script>
 <script src="bot.js"></script>
+<script src="firebase-config.js"></script>
+<script src="net.js"></script>
 <script src="ui.js"></script>
 </body>
 </html>
