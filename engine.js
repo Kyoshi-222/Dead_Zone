@@ -1,4 +1,4 @@
-/* Dead Zone — rules engine v0.17.1
+/* Dead Zone — rules engine v0.19.0
    Pure game logic: no DOM. Game state is plain JSON; every change goes through
    DZ.apply(state, action) or DZ.hollowStep(state). Dice come from a seeded RNG stored
    in the state, so a saved state replays identically (undo can't be used to re-roll),
@@ -170,6 +170,17 @@
     const to = cfg && ends.includes(cfg.dir) ? cfg.dir : ends[1];
     return { from: OPP[to], to, ends };
   }
+  /* Spawn points (op.spawns): [r,c] or { cell, act, mix }. mix: exact Hollow to place, e.g. { shambler: 5, brute: 2 };
+     no mix: draw a surge card. Where it sits decides when it fires (see spawnWhere). */
+  const HTYPES = ['shambler', 'sprinter', 'brute', 'behemoth'];
+  function normSpawn(p) {
+    if (Array.isArray(p)) return { cell: p, act: false, mix: null };
+    const mix = p.mix && HTYPES.some(t => p.mix[t] > 0) ? Object.fromEntries(HTYPES.filter(t => p.mix[t] > 0).map(t => [t, Math.min(30, Math.floor(p.mix[t]))])) : null;
+    return { cell: p.cell, act: !!p.act, mix };
+  }
+  // 'hall': wakes when its corridor first opens. 'room': fires when its building opens, instead of the random draw.
+  // 'open': on the board from the start. 'rail': not allowed.
+  function spawnWhere(map, c) { const x = map.cells[c]; return x.t === 'rail' ? 'rail' : x.t === 'room' ? 'room' : x.f === 'hall' ? 'hall' : 'open'; }
   const barrAt = (s, cell) => (s.barricades || []).find(b => b.cell === cell);
   const railFence = (s, a, b) => { const A = s.map.cells[a], B = s.map.cells[b]; return (A.t === 'rail') !== (B.t === 'rail') && (A.t === 'rail' ? B : A).t === 'street' && (A.t === 'rail' ? B : A).f !== 'hall'; };
   function edge(s, a, b) {
@@ -276,11 +287,16 @@
       if (o.type === 'survivor' && o.who && !(K().npcs || {})[o.who]) errors.push(nm + ': unknown survivor.');
     });
     br.forEach((b, i) => { if (b.activateOnObj != null && !objs[b.activateOnObj]) errors.push('Breach ' + (i + 1) + ' waits for an objective that doesn\u2019t exist.'); });
-    (op.spawns || []).map(p => (Array.isArray(p) ? p : p.cell)).forEach((p, i) => {
-      if (!inb(p)) return errors.push('Spawn point ' + (i + 1) + ' is off the map.');
-      const c = map.cells[id(p)];
-      if (c.f !== 'hall') errors.push('Spawn point ' + (i + 1) + ' isn\u2019t in a corridor. Spawn points go in halls, and wake when a door into that corridor first opens.');
-      else if (inb(op.start) && map.cells[id(op.start)].hn === c.hn) warns.push('Spawn point ' + (i + 1) + ' is in the corridor the squad starts in, so it never wakes.');
+    (op.spawns || []).forEach((raw, i) => {
+      const p = normSpawn(raw), nm = 'Spawn point ' + (i + 1);
+      if (!Array.isArray(raw) && raw.mix && !p.mix) warns.push(nm + ' is set to exact Hollow but every count is 0, so it will draw a surge card.');
+      if (!inb(p.cell)) return errors.push(nm + ' is off the map.');
+      const c = map.cells[id(p.cell)], where = spawnWhere(map, id(p.cell)), sc = inb(op.start) && map.cells[id(op.start)];
+      if (where === 'rail') return errors.push(nm + ' is on the track. Put a breach on the train instead.');
+      if (sc && ((where === 'hall' && sc.hn === c.hn) || (where === 'room' && sc.t === 'room' && sc.b === c.b)))
+        warns.push(nm + ' is in the ' + (where === 'hall' ? 'corridor' : 'building') + ' the squad starts in: its Hollow are there from the first turn.');
+      if (inb(op.start) && id(p.cell) === id(op.start)) errors.push(nm + ' is on the start zone.');
+      if (p.mix && p.mix.behemoth > 1) warns.push(nm + ' holds ' + p.mix.behemoth + ' Behemoths. That\u2019s a lot of boss.');
     });
     (op.barricades || []).forEach((b, i) => {
       if (!inb(b)) return errors.push('Barricade ' + (i + 1) + ' is off the map.');
@@ -399,7 +415,9 @@
     if (streetBars) tips.push((streetBars === 1 ? 'A barricade blocks ' + place(bars.find(b => map.cells[id(b)].t !== 'rail')) : streetBars + ' barricades block the way') + '. Only fire clears one: throw a Molotov at it. The Hollow can batter one down too.');
     const onTrainBr = act.filter(b => map.cells[id(b.cell)].t === 'rail').length;
     if (onTrainBr) tips.push('A breach on the train spawns Hollow every round while the train is in.');
-    const spAll = (op.spawns || []).map(p => (Array.isArray(p) ? { cell: p } : p)).filter(p => inb(p.cell) && map.cells[id(p.cell)].f === 'hall');
+    const spN = (op.spawns || []).map(normSpawn).filter(p => inb(p.cell));
+    const spAll = spN.filter(p => spawnWhere(map, id(p.cell)) === 'hall');
+    if (spN.some(p => spawnWhere(map, id(p.cell)) === 'open')) tips.push('You\u2019re not alone out there: Hollow are already on the streets when the op begins.');
     const sp = spAll.map(p => p.cell), amb = spAll.filter(p => p.act).length;
     // keep the surprise: say the corridor isn't empty, not where or how many
     if (sp.length) tips.push('Opening a door into ' + (uniq(sp.map(place)).length === 1 ? place(sp[0]) : 'a corridor') + ' wakes whatever is in there. Be ready when it opens.');
@@ -491,9 +509,9 @@
         { track: i, here: false, first: t.first || 1, chance: t.chance || 4, came: false, leaveAfter: null, roll: null, from: rt.from, to: rt.to, riders: t.hollow !== false, blocked: false };
     });
     s.barricades = (op.barricades || []).map(b => ({ cell: cid(b), hp: 4 }));
-    // Spawn points: wake once, when their corridor's first door opens. One in a corridor the squad starts in never fires.
-    s.spawns = (op.spawns || []).map(p => (Array.isArray(p) ? { cell: cid(p), used: false } : { cell: cid(p.cell), used: false, act: !!p.act }));
-    (s.spawns || []).forEach(p => { const c = s.map.cells[p.cell]; if (c.hn == null || s.map.halls[c.hn].opened) p.used = true; });
+    // Spawn points fire once. In a corridor: when a door into it first opens. In a room: when its building opens
+    // (instead of that room's random draw). In the open, or anywhere already open at the start: on the board from turn one.
+    s.spawns = (op.spawns || []).map(normSpawn).map(p => ({ cell: cid(p.cell), act: p.act, mix: p.mix, used: false, where: spawnWhere(s.map, cid(p.cell)) }));
     // Extra objectives: keycards (unlock a building), stashes (bonus gear), survivors (rescue: they join the squad).
     s.objs = (op.objectives || []).map((o, i) => {
       const x = { i, type: o.type, cell: cid(o.cell), done: false, name: o.name || OBJ_NAMES[o.type] || 'objective' };
@@ -543,6 +561,10 @@
     log(s, op.name + ' begins. ' + op.brief, 'sys');
     const dealt = Object.keys(s.kitDealt).map(id => getScav(s, id).name + ': ' + s.kitDealt[id].map(g => C.gear[g].name).join(' + ')).join('; ');
     if (dealt) log(s, 'Starter kit dealt \u2014 ' + dealt + '.', 'loot');
+    // Spawn points in the open, or in a corridor/building the squad starts in: their Hollow are already here.
+    const early = s.spawns.filter(p => p.where === 'open' || (p.where === 'hall' && s.map.halls[s.map.cells[p.cell].hn] && s.map.halls[s.map.cells[p.cell].hn].opened) ||
+      (p.where === 'room' && s.map.buildings[s.map.cells[p.cell].b].opened));
+    if (early.length) { log(s, 'The Hollow are already here.', 'warn'); early.forEach(p => fireSpawn(s, p, false)); s.fx = []; }
     log(s, roundMsg(s), 'round');
     return s;
   }
@@ -609,11 +631,11 @@
     return surgeCards(s)[i];
   }
 
-  function spawn(s, type, n, cell) {
+  function spawn(s, type, n, cell, force) {
     const H = K().hollows[type];
     const onBoard = s.hollows.filter(h => h.type === type).length;
     const room = Math.max(0, H.limit - onBoard);
-    const k = Math.min(n, room);
+    const k = force ? n : Math.min(n, room);  // force: a designer's exact spawn ignores the figure limit
     for (let i = 0; i < k; i++) s.hollows.push({ id: s.nid++, type, cell, hp: hollowMaxHp(type) });
     if (k) s.fx.push({ kind: 'spawn', cell });
     if (k) log(s, k + ' ' + H.name + (k > 1 ? 's' : '') + ' emerge' + (k > 1 ? '' : 's') + '.', 'spawn');
@@ -648,6 +670,12 @@
   /* ---------- Hollow AI ---------- */
   function chooseTarget(s, h) {
     const dist = bfs(s, h.cell);
+    // On a train: anyone aboard the same train comes first, wherever they are in it.
+    if (s.map.cells[h.cell].t === 'rail') {
+      const tk = tkOf(s, h.cell);
+      const aboard = living(s).map(x => x.cell).filter(c => s.map.cells[c].t === 'rail' && tkOf(s, c) === tk && dist[c] < Infinity);
+      if (aboard.length) { const m = Math.min(...aboard.map(c => dist[c])), near = aboard.filter(c => dist[c] === m); return near[ri(s, near.length)]; }
+    }
     const cells = new Set(living(s).map(x => x.cell));
     let pool = [...cells].filter(c => los(s, h.cell, c) >= 0);
     if (!pool.length) {
@@ -679,8 +707,18 @@
     let t = chooseTarget(s, h);
     if (t === h.cell) return;
     if (t != null) {
-      const dist = bfs(s, t);
-      const opts = openNeighbors(s, h.cell).filter(n => dist[n] === dist[h.cell] - 1);
+      const onTrain = s.map.cells[h.cell].t === 'rail', tk = onTrain && tkOf(s, h.cell);
+      const toTrain = onTrain && s.map.cells[t].t === 'rail' && tkOf(s, t) === tk;
+      let opts;
+      if (onTrain && !toTrain) {
+        // Riding a train with nobody aboard to go for: get off by the nearest door and walk the platform,
+        // rather than shuffling down the carriages (a step along the train counts double).
+        const cost = trainCost(s, t), c0 = cost[h.cell];
+        opts = c0 < Infinity ? openNeighbors(s, h.cell).filter(n => cost[n] + stepCost(s, h.cell, n) === c0) : [];
+      } else {
+        const dist = bfs(s, t);
+        opts = openNeighbors(s, h.cell).filter(n => dist[n] === dist[h.cell] - 1);
+      }
       if (opts.length) { h.cell = opts[ri(s, opts.length)]; return; }
     }
     // No open way to anyone: batter at a barricade in the way.
@@ -707,18 +745,35 @@
     const spots = (s.spawns || []).filter(p => !p.used && s.map.cells[p.cell].hn === hn);
     if (!spots.length) return;
     log(s, 'The corridor beyond is not empty \u2014 Hollow stir in the halls.', 'warn');
-    spots.forEach(p => {
-      p.used = true; s.fx.push({ kind: 'breach', cell: p.cell });
-      const before = new Set(s.hollows.map(h => h.id));
-      resolveSurge(s, p.cell, true);
-      if (!p.act) return;
-      // Ambush: whatever appears here gets one activation straight away (a Sprinter's is two actions).
-      // an ambush always has someone behind the door
-      if (!s.hollows.some(h => !before.has(h.id))) spawn(s, 'shambler', 1, p.cell);
-      const fresh = s.hollows.filter(h => !before.has(h.id));
-      if (fresh.length) log(s, 'They\u2019re right there \u2014 the Hollow at the door lunge before anyone can react!', 'warn');
-      fresh.forEach(h => { hollowAct(s, h); if (h.type === 'sprinter') hollowAct(s, h); });
-    });
+    spots.forEach(p => fireSpawn(s, p, true));
+  }
+  /* A spawn point goes off: its exact mix, or a surge card. It always holds at least one Hollow.
+     reveal: a door just opened on it, so an ambush gets one activation straight away (a Sprinter's is two). */
+  function fireSpawn(s, p, reveal) {
+    if (p.used) return;
+    p.used = true; s.fx.push({ kind: 'breach', cell: p.cell });
+    const before = new Set(s.hollows.map(h => h.id));
+    if (p.mix) HTYPES.forEach(t => { if (p.mix[t] > 0) spawn(s, t, p.mix[t], p.cell, true); });
+    else resolveSurge(s, p.cell, true);
+    if (!s.hollows.some(h => !before.has(h.id))) spawn(s, 'shambler', 1, p.cell, true);
+    if (!reveal || !p.act) return;
+    const fresh = s.hollows.filter(h => !before.has(h.id));
+    if (fresh.length) log(s, 'They\u2019re right there \u2014 the Hollow at the door lunge before anyone can react!', 'warn');
+    fresh.forEach(h => { hollowAct(s, h); if (h.type === 'sprinter') hollowAct(s, h); });
+  }
+  // Walking cost toward a target where a step from one train zone to another costs 2 (see hollowAct).
+  const stepCost = (s, a, b) => (s.map.cells[a].t === 'rail' && s.map.cells[b].t === 'rail' ? 2 : 1);
+  function trainCost(s, from) {
+    const cost = new Array(s.map.cells.length).fill(Infinity), done = new Array(s.map.cells.length).fill(false);
+    cost[from] = 0;
+    const q = [from];
+    while (q.length) {
+      let bi = 0; for (let i = 1; i < q.length; i++) if (cost[q[i]] < cost[q[bi]]) bi = i;
+      const x = q.splice(bi, 1)[0];
+      if (done[x]) continue; done[x] = true;
+      for (const n of openNeighbors(s, x)) { const c = cost[x] + stepCost(s, x, n); if (c < cost[n]) { cost[n] = c; q.push(n); } }
+    }
+    return cost;
   }
   // Distances as if barricades weren't there (they still stop at walls and closed doors).
   function bfsThru(s, from) {
@@ -1106,9 +1161,17 @@
           const b = s.map.buildings[cell.b];
           if (b.opened) return;
           b.opened = true;
-          if ((C.loot[b.kind] || {}).safe) { log(s, 'The ' + (b.name || 'building').toLowerCase() + ' is quiet. Nobody home.'); return; }
-          log(s, 'The ' + (b.name || C.blocks[b.block].name).toLowerCase() + ' is breached \u2014 something stirs in every room.', 'warn');
-          b.zones.forEach(z => resolveSurge(s, z, true));
+          // a room with a spawn point gets that instead of a random draw
+          const placed = z => (s.spawns || []).filter(p => !p.used && p.cell === z);
+          const bn = (b.name || (C.blocks[b.block] || {}).name || 'building').toLowerCase();
+          if ((C.loot[b.kind] || {}).safe) {
+            if (!b.zones.some(z => placed(z).length)) { log(s, 'The ' + bn + ' is quiet. Nobody home.'); return; }
+            log(s, 'The ' + bn + ' should be quiet \u2014 but something was waiting inside.', 'warn');
+            b.zones.forEach(z => placed(z).forEach(p => fireSpawn(s, p, true)));
+            return;
+          }
+          log(s, 'The ' + bn + ' is breached \u2014 something stirs in every room.', 'warn');
+          b.zones.forEach(z => { const sp = placed(z); if (sp.length) sp.forEach(p => fireSpawn(s, p, true)); else resolveSurge(s, z, true); });
         });
         return null;
       }
@@ -1335,7 +1398,7 @@
   }
 
   g.DZ = {
-    newGame, apply, hollowStep, shotPreview, validateOp, autoBrief, trainHere, trainRoute, trainCfg, migrate, barrAt, lootTable, doorLocked, objAt, bonusObjs, bonusDone, charDef, rotBlock, tileDef, tileSizeOf, hollowHp, hollowMaxHp, cratesDone, finishOp, options, canControl, rangedTargets, moveTargets, doorTargets, doorTool,
+    newGame, apply, hollowStep, shotPreview, validateOp, autoBrief, trainHere, trainRoute, trainCfg, migrate, normSpawn, spawnWhere, barrAt, lootTable, doorLocked, objAt, bonusObjs, bonusDone, charDef, rotBlock, tileDef, tileSizeOf, hollowHp, hollowMaxHp, cratesDone, finishOp, options, canControl, rangedTargets, moveTargets, doorTargets, doorTool,
     los, edge, ek, neighbors, hollowsIn, scavIn, tierOf, teamTier, maxActions, actionsLeft,
     currentPlayer, order, inventory, slotGet, has, getScav, living, SLOTS, buildMap,
     content: K

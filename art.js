@@ -1,4 +1,4 @@
-/* Dead Zone — board art v0.17.1
+/* Dead Zone — board art v0.19.0
    Draws the map as SVG strings from game state. No rules here, no DOM writes.
    Each cell is 100 units. Decoration is seeded by cell index so it never flickers. */
 (function (g) {
@@ -460,10 +460,14 @@
   }
 
   // Spawn point in a corridor: wakes once, when a door into that corridor first opens.
-  function spawnPt(x, y, act) {
+  // label: SPAWN / AMBUSH / START (on the board from turn one); sub: the exact mix, e.g. "5 SH 2 BR"
+  function spawnPt(x, y, act, label, sub) {
+    label = label || (act ? 'AMBUSH' : 'SPAWN');
+    const lw = Math.max(52, label.length * 8 + 12), sw = sub ? sub.length * 6.2 + 10 : 0;
     return '<g><circle cx="' + (x + 50) + '" cy="' + (y + 46) + '" r="26" fill="#d6392a" fill-opacity=".14" stroke="#ff5a44" stroke-width="3" stroke-dasharray="7 6"/>' +
       '<path d="M' + (x + 41) + ' ' + (y + 58) + 'v-22h18v22" fill="none" stroke="#ff8d7a" stroke-width="3" stroke-linejoin="round"/><circle cx="' + (x + 55) + '" cy="' + (y + 48) + '" r="2" fill="#ff8d7a"/>' +
-      '<rect x="' + (x + 24) + '" y="' + (y + 78) + '" width="52" height="14" rx="3" fill="#120e0c" opacity=".85"/><text x="' + (x + 50) + '" y="' + (y + 89) + '" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#ff8d7a" letter-spacing="1">' + (act ? 'AMBUSH' : 'SPAWN') + '</text></g>';
+      '<rect x="' + (x + 50 - lw / 2) + '" y="' + (y + 78) + '" width="' + lw + '" height="14" rx="3" fill="#120e0c" opacity=".85"/><text x="' + (x + 50) + '" y="' + (y + 89) + '" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#ff8d7a" letter-spacing="1">' + label + '</text>' +
+      (sub ? '<rect x="' + (x + 50 - sw / 2) + '" y="' + (y + 4) + '" width="' + sw + '" height="14" rx="3" fill="#120e0c" opacity=".85"/><text x="' + (x + 50) + '" y="' + (y + 15) + '" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#ffd0c4">' + sub + '</text>' : '') + '</g>';
   }
   // Barricade: planks and a wrecked car door across the zone, HP pips under it. On the track: a heap of sleepers across the rails.
   function barricade(x, y, hp, onRail, vert) {
@@ -529,7 +533,12 @@
     const rg = (cell, svg) => (S.map.cells[cell].t === 'rail' ? '<g class="onrail tk' + tkOf(S, cell) + '">' + svg + '</g>' : svg);
     S.breaches.forEach(b => { if (railAway(b.cell)) return; const [r, c] = rc(b.cell); o += rg(b.cell, breach(b.cell, c * U, r * U, b.active)); });
     // Spawn points are a surprise: only the editor shows them.
-    if (S.editor) (S.spawns || []).forEach(p => { if (p.used) return; const [r, c] = rc(p.cell); o += spawnPt(c * U, r * U, p.act); });
+    if (S.editor) (S.spawns || []).forEach(p => {
+      if (p.used) return;
+      const [r, c] = rc(p.cell), AB = { shambler: 'SH', sprinter: 'SP', brute: 'BR', behemoth: 'BH' };
+      const sub = p.mix ? Object.keys(AB).filter(t => p.mix[t] > 0).map(t => p.mix[t] + ' ' + AB[t]).join(' ') : '';
+      o += spawnPt(c * U, r * U, p.act, p.where === 'open' ? 'START' : p.act ? 'AMBUSH' : 'SPAWN', sub);
+    });
     (S.barricades || []).forEach(b => { const [r, c] = rc(b.cell); o += barricade(c * U, r * U, b.hp, S.map.cells[b.cell].t === 'rail', S.map.cells[b.cell].t === 'rail' ? tkDir(S, b.cell) === 'v' : S.map.railDir === 'v'); });
     if (S.exit >= 0) o += exit(S, S.exit);
     const away = railAway; // rode off with the train

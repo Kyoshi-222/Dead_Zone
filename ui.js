@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.17.1
+/* Dead Zone — UI v0.19.0
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -126,7 +126,7 @@
   function sizeBoard() {
     if (!S) return;
     const { w, h } = S.map, sc = $('boardScroll'), b = $('board');
-    const availW = Math.max(200, sc.clientWidth - 16), availH = Math.max(240, innerHeight - 190);
+    const wide = innerWidth > 980, availW = Math.max(200, sc.clientWidth - 16), availH = Math.max(240, innerHeight - (wide ? 410 : 300));
     const fit = Math.min(availW / w, availH / h, 110);
     const cell = ui.zoom === 'fit' ? fit : typeof ui.zoom === 'number' ? ui.zoom : Math.max(fit, 54);
     b.style.aspectRatio = w + ' / ' + h;
@@ -294,26 +294,59 @@
       HORDER.forEach(t => {
         const all = byCell[k].h.filter(x => x.type === t), max = D.hollowMaxHp(t);
         const hurt = all.filter(x => D.hollowHp(x) < max), fresh = all.filter(x => D.hollowHp(x) >= max);
-        hurt.forEach(x => groups.push({ type: t, n: 1, hp: D.hollowHp(x), max, key: 'i' + x.id }));
-        if (fresh.length) groups.push({ type: t, n: fresh.length, hp: max, max, key: t });
+        hurt.forEach(x => groups.push({ type: t, n: 1, hp: D.hollowHp(x), max, key: 'i' + x.id, ids: [x.id] }));
+        if (fresh.length) groups.push({ type: t, n: fresh.length, hp: max, max, key: t, ids: fresh.map(x => x.id) });
       });
       const L = tokenLayout(ss, groups);
-      ss.forEach((x, i) => { const p = L.s[i]; want.set('s' + x.id, { kind: 'sc', x, l: (c + p.x) * cw, t: (r + p.y) * ch, s: p.s }); });
-      groups.forEach((g, i) => { const p = L.h[i]; want.set('h' + g.key + '@' + cell, { kind: 'ho', g, l: (c + p.x) * cw, t: (r + p.y) * ch, s: p.s, rail: S.map.cells[cell].t === 'rail', tk: S.map.cells[cell].tk || 0 }); });
+      ss.forEach((x, i) => { const p = L.s[i]; want.set('s' + x.id, { kind: 'sc', x, cell, l: (c + p.x) * cw, t: (r + p.y) * ch, s: p.s }); });
+      groups.forEach((g, i) => { const p = L.h[i]; want.set('h' + g.key + '@' + cell, { kind: 'ho', g, cell, l: (c + p.x) * cw, t: (r + p.y) * ch, s: p.s, rail: S.map.cells[cell].t === 'rail', tk: S.map.cells[cell].tk || 0 }); });
     }
-    const layer = $('tokens');
-    const have = new Map([...layer.children].map(e => [e.dataset.k, e]));
-    have.forEach((e, k) => { if (!want.has(k)) e.remove(); });
+    const layer = $('tokens'), prevH = ui.hpos || {}, nextH = {}, alive = new Set(S.hollows.map(x => x.id));
+    const have = new Map([...layer.children].filter(e => !e.classList.contains('gone') && !e.classList.contains('ghost')).map(e => [e.dataset.k, e]));
+    // Hollow tokens that are no longer wanted: if their Hollow walked off, the new token walks in from here, so just drop
+    // this one. If any of them died, fade it out where it stood.
+    have.forEach((e, k) => {
+      if (want.has(k)) return;
+      const ids = (e.dataset.ids || '').split(',').filter(Boolean);
+      if (e.classList.contains('ho') && ids.some(id => !alive.has(id))) { e.classList.add('gone'); setTimeout(() => e.remove(), 400); }
+      else e.remove();
+    });
     want.forEach((v, k) => {
-      let e = have.get(k);
+      let e = have.get(k), from = null;
+      if (v.kind === 'ho') v.g.ids.forEach(id => { nextH[id] = { l: v.l, t: v.t, s: v.s, cell: v.cell }; });
       if (!e) {
         e = document.createElement('div');
         e.dataset.k = k;
         if (v.kind === 'sc') { e.className = 'tok sc'; e.dataset.sid = v.x.id; e.style.setProperty('--c', v.x.color); e.title = v.x.name + ' \u2014 ' + v.x.role; }
-        else { e.className = 'tok ho new'; e.title = C.hollows[v.g.type].name; requestAnimationFrame(() => requestAnimationFrame(() => e.classList.remove('new'))); }
+        else {
+          e.className = 'tok ho'; e.title = C.hollows[v.g.type].name;
+          // came from another zone? walk in from where its Hollow stood. Otherwise it's a spawn: pop in.
+          const votes = {};
+          v.g.ids.forEach(id => { const p = prevH[id]; if (p && p.cell !== v.cell) { const kk = p.l + ',' + p.t; votes[kk] = votes[kk] || { n: 0, p }; votes[kk].n++; } });
+          const best = Object.values(votes).sort((x, y) => y.n - x.n)[0];
+          if (best) from = best.p;
+          else { e.classList.add('new'); requestAnimationFrame(() => requestAnimationFrame(() => e.classList.remove('new'))); }
+        }
         e.style.left = v.l + '%'; e.style.top = v.t + '%';
         layer.appendChild(e);
+      } else if (v.kind === 'sc' && e.dataset.cell != null && +e.dataset.cell !== v.cell) {
+        from = { l: parseFloat(e.style.left), t: parseFloat(e.style.top), s: parseFloat(e.style.width) / cw, cell: +e.dataset.cell };
       }
+      else if (v.kind === 'ho') {
+        // Hollow joining a group that's already standing here: a stand-in walks over and folds into it
+        const joined = v.g.ids.map(id => prevH[id]).filter(p => p && p.cell !== v.cell);
+        if (joined.length) {
+          const gh = document.createElement('div');
+          gh.className = 'tok ho ghost'; gh.innerHTML = '<svg viewBox="0 0 40 40"><use href="#hv-' + v.g.type + '"/></svg>';
+          gh.style.left = v.l + '%'; gh.style.top = v.t + '%'; gh.style.width = v.s * cw + '%'; gh.style.height = v.s * ch + '%';
+          layer.appendChild(gh);
+          const an = walk(gh, joined[0], v, cw, ch);
+          if (an) an.onfinish = an.oncancel = () => gh.remove(); else gh.remove();
+        }
+      }
+      if (v.kind === 'ho') e.dataset.ids = v.g.ids.join(',');
+      e.dataset.cell = v.cell;
+      if (from) walk(e, from, v, cw, ch);
       e.style.left = v.l + '%'; e.style.top = v.t + '%';
       e.style.width = v.s * cw + '%'; e.style.height = v.s * ch + '%';
       if (v.kind === 'ho') {
@@ -337,6 +370,33 @@
         e.classList.toggle('done', x.done && S.phase === 'players');
       }
     });
+    ui.hpos = nextH;
+  }
+
+  /* A token walks from its old spot to its new one, zone by zone: a Sprint (2 zones) goes through the zone in between
+     instead of cutting the corner. The token's left/top jump to the end and a transform carries it from the start. */
+  function walk(e, from, to, cw, ch) {
+    const layer = $('tokens'), W = layer.clientWidth, H = layer.clientHeight;
+    if (!e.animate || !W || matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
+    const pts = [[from.l, from.t]], w = S.map.w;
+    const adj = (a, b) => Math.abs(a % w - b % w) + Math.abs(Math.floor(a / w) - Math.floor(b / w)) === 1;
+    if (from.cell != null && !adj(from.cell, to.cell)) {
+      // the zone in between: a neighbour of both that can be walked
+      const via = D.neighbors(S, from.cell).find(n => adj(n, to.cell) && D.edge(S, from.cell, n) !== 'wall' && D.edge(S, n, to.cell) !== 'wall');
+      if (via != null) { const { r, c } = cellXY(via), sz = (from.s + to.s) / 2; pts.push([(c + 0.5 - sz / 2) * cw, (r + 0.5 - sz / 2) * ch]); }
+    }
+    pts.push([to.l, to.t]);
+    const px = ([l, t]) => [(l - to.l) / 100 * W, (t - to.t) / 100 * H];
+    const legs = pts.length - 1, dur = 300 + 220 * legs;
+    const frames = pts.map((p, i) => { const [x, y] = px(p); return { transform: 'translate(' + x + 'px,' + y + 'px)' + (i > 0 && i < pts.length - 1 ? ' scale(1.06)' : ''), offset: i / legs }; });
+    if (legs === 1) frames.splice(1, 0, { transform: 'translate(' + px(pts[0])[0] / 2 + 'px,' + px(pts[0])[1] / 2 + 'px) scale(1.08)', offset: 0.5 });
+    // no CSS slide underneath: the animation does the moving
+    e.style.transition = 'none';
+    e.getAnimations().forEach(an => { if (an.id === 'walk') an.cancel(); });
+    const an = e.animate(frames, { duration: dur, easing: 'ease-in-out' });
+    an.id = 'walk';
+    an.onfinish = an.oncancel = () => { e.style.transition = ''; };
+    return an;
   }
 
   function fx() {
@@ -374,11 +434,11 @@
       const act = S.active != null && D.getScav(S, S.active);
       const left = S.scav.filter(x => x.owner === cp && !x.dead && !x.escaped && !x.done).map(x => x.name);
       msg = act ? act.name + ' is acting. Spend actions, then press End activation.'
-        : 'Pick a scavenger to activate: ' + left.join(', ') + '.';
+        : left.length + ' scavenger' + (left.length === 1 ? '' : 's') + ' still to act. Pick one under the map, then act.';
     } else if (S.phase === 'hollows') { h = 'The Hollow move'; msg = 'Attacks, then movement, then the breaches surge.'; }
     else if (S.phase === 'won') { h = 'Op complete'; msg = S.result; }
     else { h = 'Op failed'; msg = S.result; }
-    el.innerHTML = '<h2>' + esc(h) + '</h2><p>' + esc(msg) + '</p>';
+    el.innerHTML = '<b>' + esc(h) + '</b><span>' + esc(msg) + '</span>';
   }
 
   const trainOf = tk => (S.trains || []).find(t => t.track === (tk || 0));
@@ -489,21 +549,54 @@
       }
       h += '<button data-a="unslot">Cancel</button></div>';
     }
-    if (ctl && !ui.slot) h += '<p class="hint" style="margin:-2px 0 8px">Click two slots to swap them (1 action, then free until you do something else). Only weapons in hand can attack.</p>';
+    if (ctl && !ui.slot) h += '<p class="hint" style="margin:-2px 0 8px">Click two slots to swap them (1 action, then free until you do something else). Only weapons in hand can attack. Actions are under the map.</p>';
     h += '<div class="perks">' + sc.perks.map(p => '<span class="perk" title="' + esc(C.perks[p].desc) + '">' + esc(C.perks[p].name) + '</span>').join('') + '</div>';
 
-    if (ctl) {
+    if (!ctl && !ui.preview) { const why = whyIdle(sc); if (why) h += '<p class="hint">' + esc(why) + '</p>'; }
+    el.innerHTML = h;
+  }
+
+  function whyIdle(sc) {
+    return sc.dead ? 'Fallen.' : sc.escaped ? 'Escaped. Safe and out of the fight.' : S.phase !== 'players' ? '' : sc.done ? 'Done for this round.' :
+      sc.owner !== D.currentPlayer(S) ? 'Waits for ' + S.players[sc.owner].name + '\u2019s turn.' :
+      S.active != null ? 'Waiting for ' + D.getScav(S, S.active).name + ' to finish.' : '';
+  }
+
+  /* ---------- action bar (under the board) ---------- */
+  // Everything you do with the selected scavenger lives here, right under the map, so nobody scrolls away from the board to act.
+  function renderActs() {
+    const el = $('actbar'), sc = selScav(), cp = D.currentPlayer(S);
+    el.style.setProperty('--pc', PCOL[cp]);
+    if (ui.preview) { el.innerHTML = '<p class="hint" style="margin:0">Set up your squad to begin.</p>'; return; }
+    if (S.phase === 'hollows') { el.innerHTML = '<div class="ahead"><h2>The Hollow move</h2><small>Attacks, then movement, then the breaches surge.</small></div>'; return; }
+    if (S.phase === 'won' || S.phase === 'lost') { el.innerHTML = '<div class="ahead"><h2>' + (S.phase === 'won' ? 'Op complete' : 'Op failed') + '</h2><small>' + esc(S.result || '') + '</small></div>'; return; }
+    // quick picker: this player's scavengers still in the fight
+    const mine = S.scav.filter(x => x.owner === cp && !x.dead && !x.escaped);
+    const picker = '<div class="pick">' + mine.map(x => {
+      const st = x.done ? 'done' : S.active === x.id ? 'acting' : (D.maxActions(x) - x.used) + ' act';
+      return '<button data-sid="' + x.id + '" class="' + (x.id === ui.sel ? 'sel' : '') + (x.done ? ' done' : '') + '" title="Select ' + esc(x.name) + '"><i>' + DZ_ART.portrait(x) + '</i>' + esc(x.name) + ' <small>' + st + '</small></button>';
+    }).join('') + '</div>';
+    if (!sc) { el.innerHTML = '<div class="ahead">' + picker + '</div>'; return; }
+    const ctl = !ui.busy && D.canControl(S, sc), o = ctl ? D.options(S, sc) : null;
+    const max = D.maxActions(sc), left = Math.max(0, max - sc.used);
+    const frees = ['freeMove', 'freeMelee', 'freeRanged', 'freeScavenge'].filter(f => sc.perks.includes(f));
+    let h = '<div class="ahead"><span class="av">' + DZ_ART.portrait(sc) + '</span><div><h2>' + esc(sc.name) + '</h2><small>' + '\u2665'.repeat(Math.max(0, sc.hp)) + '<span style="opacity:.3">' + '\u2665'.repeat(Math.max(0, C.heat.maxHp - sc.hp)) + '</span></small></div>' +
+      '<span class="stat2">' + Array.from({ length: max }, (_, i) => '<i class="ap' + (i < left ? '' : ' x') + '"></i>').join('') + '<small style="margin-left:4px">' + left + ' action' + (left === 1 ? '' : 's') + ' left</small></span>' +
+      frees.map(f => '<span class="free' + (sc.freeUsed[f] || (f === 'freeScavenge' && sc.scavenged) ? ' x' : '') + '">' + esc(C.perks[f].name) + '</span>').join('') +
+      (mine.length > 1 ? picker : '') + '</div>';
+    if (!ctl) { const why = whyIdle(sc); el.innerHTML = h + (why ? '<p class="hint">' + esc(why) + '</p>' : ''); return; }
+    {
       let b = '';
       [0, 1].forEach(hd => {
         const id = sc.hands[hd], g = id && C.gear[id];
         if (!g || (g.kind !== 'melee' && g.kind !== 'ranged')) return;
         if (sc.hands[0] === sc.hands[1] && hd === 1 && g.dual) return;
-        if (g.kind === 'melee') b += '<button data-a="melee" data-h="' + hd + '"' + (o.melee.includes(hd) ? '' : ' disabled title="No Hollow in your zone"') + '>Swing ' + esc(g.name) + '<small style="display:block;font:500 12px Barlow;color:var(--mute);margin-top:2px">your zone</small></button>';
-        else b += '<button data-a="aim" data-h="' + hd + '" class="' + (ui.mode && ui.mode.ranged === hd ? 'on' : '') + '"' + (o.ranged.includes(hd) ? '' : ' disabled title="No target in range and sight"') + '>' + (g.fire || g.lure ? 'Throw ' : 'Shoot ') + esc(g.name) + '<small style="display:block;font:500 12px Barlow;color:var(--mute);margin-top:2px">' + rangeShort(g) + '</small></button>';
+        if (g.kind === 'melee') b += '<button data-a="melee" data-h="' + hd + '"' + (o.melee.includes(hd) ? '' : ' disabled title="No Hollow in your zone"') + '>Swing ' + esc(g.name) + '<small>your zone</small></button>';
+        else b += '<button data-a="aim" data-h="' + hd + '" class="' + (ui.mode && ui.mode.ranged === hd ? 'on' : '') + '"' + (o.ranged.includes(hd) ? '' : ' disabled title="No target in range and sight"') + '>' + (g.fire || g.lure ? 'Throw ' : 'Shoot ') + esc(g.name) + '<small>' + rangeShort(g) + '</small></button>';
       });
       const sub = o.scavenge ? o.lootTag + ': ' + C.lootTagInfo[o.lootTag] : o.scavengeWhy;
-      b += '<button data-a="scavenge"' + (o.scavenge ? '' : ' disabled title="' + esc(o.scavengeWhy) + '"') + '>Scavenge<small style="display:block;font:500 12px Barlow;color:var(--mute);margin-top:2px">' + esc(sub) + '</small></button>';
-      b += '<button data-a="racket"' + (o.racket ? '' : ' disabled') + ' title="Draw the Hollow toward you">Make racket</button>';
+      b += '<button data-a="scavenge"' + (o.scavenge ? '' : ' disabled title="' + esc(o.scavengeWhy) + '"') + '>Scavenge<small>' + esc(sub) + '</small></button>';
+      b += '<button data-a="racket"' + (o.racket ? '' : ' disabled') + ' title="Draw the Hollow toward you">Make racket<small>draws the Hollow</small></button>';
       if (o.crate) b += '<button data-a="crate" class="wide primary">Grab ' + crateWord(1) + '</button>';
       if (o.objective) {
         const ob = o.objective, nm = ob.type === 'survivor' ? (C.npcs[ob.who] || {}).name : ob.name;
@@ -513,19 +606,19 @@
       if (o.escape) b += '<button data-a="escape" class="wide primary">Escape through the EXIT (free, ends turn)</button>';
       else if (o.escapeWhy) b += '<button class="wide" disabled>Escape \u2014 ' + esc(o.escapeWhy.toLowerCase()) + '</button>';
       o.bodies.forEach(x => { b += '<button data-a="loot" data-to="' + x.sid + '" class="wide"' + (o.lootOk ? '' : ' disabled title="' + esc(o.lootWhy) + '"') + '>Search ' + esc(x.name) + '\u2019s body (' + x.n + ' item' + (x.n > 1 ? 's' : '') + ')' + (o.lootOk ? '' : ' \u2014 ' + esc(o.lootWhy.toLowerCase())) + '</button>'; });
-      if (o.heal.includes(sc.id)) b += '<button data-a="heal" data-to="' + sc.id + '">Patch yourself up<small style="display:block;font:500 12px Barlow;color:var(--mute);margin-top:2px">Medic \u00b7 +1 health</small></button>';
-      else if (o.bandage.includes(sc.id)) b += '<button data-a="bandage" data-to="' + sc.id + '">Use Bandage on yourself<small style="display:block;font:500 12px Barlow;color:var(--mute);margin-top:2px">+1 health</small></button>';
-      if (o.medkit.includes(sc.id)) b += '<button data-a="medkit" data-to="' + sc.id + '">Use Medkit on yourself<small style="display:block;font:500 12px Barlow;color:var(--mute);margin-top:2px">full health</small></button>';
-      b += '<button data-a="end" class="wide primary">End activation (E)</button>';
-      h += '<div class="acts">' + b + '</div>';
+      if (o.heal.includes(sc.id)) b += '<button data-a="heal" data-to="' + sc.id + '">Patch yourself up<small>Medic \u00b7 +1 health</small></button>';
+      else if (o.bandage.includes(sc.id)) b += '<button data-a="bandage" data-to="' + sc.id + '">Use Bandage on yourself<small>+1 health</small></button>';
+      if (o.medkit.includes(sc.id)) b += '<button data-a="medkit" data-to="' + sc.id + '">Use Medkit on yourself<small>full health</small></button>';
+      b += '<button data-a="end" class="primary endb">End activation<small>key E</small></button>';
+      h += '<div class="abtns">' + b + '</div>';
       const mates = D.scavIn(S, sc.cell).filter(x => x.id !== sc.id);
       if (mates.length) {
-        h += '<div class="zone"><div class="lab">In your zone</div>' + mates.map(x => {
+        h += '<div class="amates"><span class="lab">In your zone</span>' + mates.map(x => {
           const heal = o.heal.includes(x.id) ? '<button data-a="heal" data-to="' + x.id + '">Patch up <small>Medic, +1</small></button>' :
             o.bandage.includes(x.id) ? '<button data-a="bandage" data-to="' + x.id + '">Bandage <small>+1</small></button>' : '';
           const kit = o.medkit.includes(x.id) ? '<button data-a="medkit" data-to="' + x.id + '">Medkit <small>full</small></button>' : '';
           const hurt = x.hp < C.heat.maxHp;
-          return '<div class="zrow"><span class="av">' + DZ_ART.portrait(x) + '</span><span class="zn"><b>' + esc(x.name) + '</b><small>' + '\u2665'.repeat(x.hp) + '<span style="opacity:.3">' + '\u2665'.repeat(C.heat.maxHp - x.hp) + '</span>' +
+          return '<div class="mate"><span class="av">' + DZ_ART.portrait(x) + '</span><span class="zn"><b>' + esc(x.name) + '</b><small>' + '\u2665'.repeat(x.hp) + '<span style="opacity:.3">' + '\u2665'.repeat(C.heat.maxHp - x.hp) + '</span>' +
             (hurt && !heal ? ' \u00b7 hurt' + (!sc.perks.includes('medic') && !D.inventory(sc).includes('bandage') && !D.inventory(sc).includes('medkit') ? ' (a Medic, Bandage or Medkit can heal)' : '') : '') + '</small></span>' +
             '<button data-a="trade" data-to="' + x.id + '"' + (o.left >= 1 ? '' : ' disabled') + '>Trade <small>1 action</small></button>' + heal + kit + '</div>';
         }).join('') + '</div>';
@@ -541,13 +634,14 @@
         else if (!D.doorTool(sc)) hint.push('No door tool in hand.');
       }
       h += '<p class="hint">' + hint.join('<br>') + '</p>';
-    } else if (!ui.preview) {
-      let why = sc.dead ? 'Fallen.' : sc.escaped ? 'Escaped. Safe and out of the fight.' : S.phase !== 'players' ? '' : sc.done ? 'Done for this round.' :
-        sc.owner !== D.currentPlayer(S) ? 'Waits for ' + S.players[sc.owner].name + '\u2019s turn.' :
-        S.active != null ? 'Waiting for ' + D.getScav(S, S.active).name + ' to finish.' : '';
-      if (why) h += '<p class="hint">' + esc(why) + '</p>';
     }
     el.innerHTML = h;
+    numberKeys(el);
+  }
+  // 1-9 on the action buttons, so a turn can be played from the keyboard
+  function numberKeys(el) {
+    let n = 0;
+    el.querySelectorAll('.abtns button[data-a]').forEach(b => { if (b.dataset.a === 'end' || n >= 9) return; n++; b.dataset.key = n; b.insertAdjacentHTML('beforeend', '<kbd>' + n + '</kbd>'); });
   }
 
   function renderTeam() {
@@ -644,13 +738,13 @@
       ['floor', 'Opened building', 'Scavenge each room once'], ['looted', 'Picked clean', 'Already searched'], ['hall', 'Corridor', 'Inside, but open floor. No searching'], ['door', 'Closed door', 'Needs a door tool'], ['doorOpen', 'Open door', 'Free to pass'],
       ['crate', 'Supply crate', 'Grab them all'], ['key', 'Keycard', 'Unlocks a padlocked building'], ['barricade', 'Barricade', 'Blocks the zone. Burn it, or the Hollow batter it down'], ['rail', 'Track', 'Only crossable through a train'], ['train', 'Train', 'Doors open both sides while it\u2019s in'], ['locked', 'Locked door', 'Needs its keycard'], ['stash', 'Stash', 'Bonus gear'], ['survivor', 'Survivor', 'Bonus: rescue them'], ['breach', 'Breach', 'The Hollow pour in here'], ['dormant', 'Dormant breach', 'Opens later'],
       ['exit', 'Exit', 'Escape here once the crates are in'], ['body', 'Fallen scavenger', 'The bag shows gear left to search'], ['racket', 'Racket', 'Noise that draws the Hollow']];
-    $('mapkey').innerHTML = '<h3>Map key</h3>' + items.map(([k, a, b]) => '<span>' + A.keyItem(k) + '<span>' + a + '<small>' + b + '</small></span></span>').join('') +
+    $('mapkey').innerHTML = items.map(([k, a, b]) => '<span>' + A.keyItem(k) + '<span>' + a + '<small>' + b + '</small></span></span>').join('') +
       HORDER.slice().reverse().map(t => { const H = C.hollows[t]; return '<span><svg viewBox="0 0 40 40"><use href="#hv-' + t + '"/></svg><span>' + esc(H.name) + '<small>' + ((H.hp || 1) > 1 ? 'Damage ' + H.tough + '+' + (t === 'behemoth' ? ' or fire' : '') + ' kills in 1 hit, else ' + H.hp + ' HP' + (H.regen ? ', heals each round' : '') : 'Any hit kills' + (H.acts > 1 ? ', acts twice' : '')) + '</small></span></span>'; }).join('');
   }
 
   function render() {
     if (!S) return;
-    renderHeader(); renderBoard(); renderTurn(); renderObj(); renderCard(); renderTeam(); renderLog(); renderDice();
+    renderHeader(); renderBoard(); renderTurn(); renderObj(); renderCard(); renderActs(); renderTeam(); renderLog(); renderDice();
   }
 
   /* ---------- modals ---------- */
@@ -792,7 +886,7 @@
       '<li><b>Move</b> 1 zone. Leaving a zone with Hollow costs +1 action per Hollow.</li>' +
       '<li><b>Open a door</b> with a door tool in hand. Opening a building for the first time makes the Hollow inside appear: one surge card per room.</li>' +
       '<li><b>Melee</b> Hollow in your zone. <b>Ranged</b>: a zone in range and line of sight (straight streets; only 1 zone into or inside buildings).</li>' +
-      '<li><b>Spawn points</b> sit in corridors. The first time any door into that corridor opens, each one draws a surge, once. Corridors with none stay quiet. An <b>ambush</b> spawn point\u2019s Hollow act straight away (a Sprinter can reach you and attack).</li>' +
+      '<li><b>Spawn points</b> are set by the op\u2019s designer and fire once. In a corridor: the first time a door into it opens. In a room: when its building is opened, instead of that room\u2019s random draw (even in a building that would be quiet). Out in the open: the Hollow are on the board from the start. Each one is a surge card or an exact set of Hollow, and never empty. An <b>ambush</b> spawn point\u2019s Hollow act straight away (a Sprinter can reach you and attack). Corridors with no spawn points stay quiet.</li>' +
       '<li><b>Barricades</b> block a zone completely. The only way to clear one is fire: throw a Molotov at it. The Hollow can batter one down if it\u2019s in their way (4 hits; Brutes hit twice as hard). A barricade on the track stops any train coming in until it\u2019s burned.</li>' +
       '<li><b>Trains</b>: a track splits the map. When a train pulls in (with Hollow aboard) its doors open on both sides for two rounds: walk through it to cross. It won\u2019t leave while a scavenger is aboard; Hollow still aboard leave with it. After it goes, every round ends with a die roll to see if another comes.</li>' +
       '<li><b>Objectives</b>: crates, keycards, stashes and survivors each take 1 action in their zone. A keycard unlocks a padlocked building. A stash hands out its gear. A rescued survivor joins the squad (controlled by whoever found them) from the next round. Bonus objectives are optional: finish them all for one grade step.</li>' +
@@ -866,8 +960,10 @@
 
   $('team').addEventListener('click', e => { const b = e.target.closest('[data-sid]'); if (b) pick(b.dataset.sid); });
 
-  $('card').addEventListener('click', e => {
+  function onActClick(e) {
     const sc = selScav();
+    const ps = e.target.closest('[data-sid]');
+    if (ps) return pick(ps.dataset.sid);
     const sl = e.target.closest('[data-slot]');
     if (sl) {
       const k = sl.dataset.slot;
@@ -891,8 +987,13 @@
       case 'trade': return showTrade(sc.id, to);
       case 'unslot': ui.slot = null; return render();
     }
-  });
+  }
+  $('card').addEventListener('click', onActClick);
+  $('actbar').addEventListener('click', onActClick);
 
+  // the map key remembers whether it was hidden
+  try { if (localStorage.getItem('deadzone.keyhidden') === '1') $('keybox').open = false; } catch (e) {}
+  $('keybox').addEventListener('toggle', () => { try { localStorage.setItem('deadzone.keyhidden', $('keybox').open ? '0' : '1'); } catch (e) {} });
   $('bUndo').addEventListener('click', doUndo);
   $('bRules').addEventListener('click', showRules);
   $('bNew').addEventListener('click', showSetup);
@@ -920,6 +1021,7 @@
     else if (k === 'u' || (k === 'z' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); doUndo(); }
     else if (k === 'e' && sc && D.canControl(S, sc)) act({ type: 'end', sid: sc.id });
     else if (k === 's' && sc && D.canControl(S, sc)) act({ type: 'scavenge', sid: sc.id });
+    else if (/^[1-9]$/.test(k)) { const b = $('actbar').querySelector('[data-key="' + k + '"]'); if (b && !b.disabled) b.click(); }
   });
 
   window.DZ_DEBUG = { state: () => S, render: () => { render(); flow(); }, set: s => { S = s; ui.preview = false; render(); flow(); } };

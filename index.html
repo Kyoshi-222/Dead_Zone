@@ -22,6 +22,7 @@ button.primary:hover:not(:disabled){background:#e64a3a}
 button.on{border-color:var(--ok);box-shadow:inset 0 0 0 1px var(--ok)}
 input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 10px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.mixgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin:8px 0}.mixgrid label{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:15px}.mixgrid input{width:76px}
 .train-in-0 .tk0,.train-in-1 .tk1,.train-in-2 .tk2,.train-in-3 .tk3,.train-in-4 .tk4,.train-in-5 .tk5{opacity:0;transition:none}.onrail{transition:opacity .5s ease .1s}.tok.onrail{transition:opacity .5s ease .1s}
 </style>
 </head>
@@ -56,10 +57,19 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 <style>
 .game{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:18px;padding:18px;max-width:1440px;margin:0 auto;align-items:start}
 @media(max-width:980px){.game{grid-template-columns:minmax(0,1fr);padding:10px}}
-.boardwrap{position:relative}
-.zoombar{display:flex;gap:6px;justify-content:flex-end;margin:0 0 6px}
+/* Board, actions, dice and map key in one column. On wide layouts the side column scrolls on its own,
+   so reading the squad or log never moves the board and the actions out of view. */
+.boardwrap{position:relative;display:flex;flex-direction:column;gap:8px}
+@media(min-width:981px){.side{position:sticky;top:10px;max-height:calc(100vh - 20px);overflow:auto;overscroll-behavior:contain;padding-right:4px;scrollbar-width:thin}}
+.zoombar{display:flex;gap:6px;align-items:center;flex:none}
+.zoombar .turnline{flex:1;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 10px;min-height:36px;padding:6px 12px;border-left:5px solid var(--pc,#e8b13a);background:var(--panel);border-radius:8px;line-height:1.2}
+.zoombar .turnline b{font:700 19px "Barlow Condensed";white-space:nowrap}
+.zoombar .turnline span{color:var(--mute);font-size:14px}
 .zoombar button{min-height:36px;min-width:44px;padding:0 10px}
-.boardscroll{overflow:auto;max-height:calc(100vh - 120px);border-radius:8px}
+.boardscroll{flex:none;min-height:140px;max-height:max(260px,calc(100vh - 400px));overflow:auto;border-radius:8px}
+@media(max-width:980px){.boardscroll{max-height:62vh}}
+@media(max-width:600px){.boardscroll{max-height:54vh}.top h1{font-size:30px}.top nav button{min-height:38px;padding:0 10px}.top{gap:6px 14px;padding:8px 12px}.stat b{font-size:17px}
+  .abtns button{flex:1 1 calc(50% - 8px)}.abtns .endb{flex-basis:100%;margin-left:0}.actbar .pick{margin-left:0}}
 #board{position:relative;width:100%;margin:0 auto;aspect-ratio:1;border:8px solid #0b0908;border-radius:6px;background:#0b0908;box-shadow:0 0 0 1px #3b3029,0 18px 50px #000a;user-select:none;-webkit-user-select:none;cursor:default}
 #map{position:absolute;inset:0;width:100%;height:100%;display:block}
 #map .tgt{cursor:pointer}
@@ -79,6 +89,8 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 .tok.sc .hp i.x{background:#3a302a}
 .tok.ho{z-index:4;filter:drop-shadow(0 2px 2px #000d)}
 .tok.ho.new{opacity:0;transform:scale(.4)}
+.tok.ho.gone{opacity:0;transform:scale(.5);pointer-events:none}
+.tok.ho.ghost{pointer-events:none;z-index:3}
 .tok.ho b{position:absolute;right:-6%;top:-4%;background:#d6392a;color:#fff;font:700 13px/18px "Barlow Condensed",sans-serif;min-width:20px;height:20px;border-radius:10px;text-align:center;padding:0 4px;border:2px solid #120e0c}
 #labels{position:absolute;inset:0;pointer-events:none;z-index:8}
 .plab{position:absolute;transform:translateX(-50%);font:700 13px/18px "Barlow Condensed",sans-serif;background:#120e0ceb;color:#ffe3b0;padding:0 7px;border-radius:5px;white-space:nowrap;border:1.5px solid #ff5a44}
@@ -110,14 +122,47 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 @keyframes fx{from{opacity:1;transform:scale(.6)}to{opacity:0;transform:scale(1.3)}}
 .banner{position:absolute;left:50%;top:44%;translate:-50% -50%;z-index:9;background:#0e0b0ae6;border:2px solid var(--blood);padding:12px 26px;border-radius:10px;font:700 30px "Barlow Condensed";color:var(--bone);pointer-events:none;opacity:0;transition:opacity .25s}
 .banner.show{opacity:1}
-.dice{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:48px;margin:12px auto 0;max-width:860px;color:var(--mute);font-size:14px}
+.dice{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-height:30px;margin:0;color:var(--mute);font-size:14px}
 .dice .dt{font:700 20px "Barlow Condensed"}.dice .dt.miss{color:#b9a99a}.dice .dt.kill{color:#ff6a55}.dice .dt.hit{color:#f2c14e}
 .dice .dl{flex-basis:100%;color:#cfc3b2}
 .arrow{color:var(--mute)}
 .die{width:30px;height:30px;border-radius:6px;display:grid;place-items:center;font:700 17px "Barlow Condensed";background:#3a302a;color:var(--mute)}
 .die.hit{background:var(--bone);color:#140f0c}
 .die.old{width:22px;height:22px;font-size:13px;text-decoration:line-through;opacity:.6}
-.mapkey{max-width:880px;margin:10px auto 0;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 14px;color:#cfc3b2;font-size:14px;line-height:1.25}
+.actbar{flex:none;background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--pc,#e8b13a);border-radius:10px;padding:10px 12px}
+.actbar .ahead{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+.actbar .ahead .av{width:42px;height:42px}
+.actbar .ahead h2{font:700 22px/1 "Barlow Condensed";margin:0}
+.actbar .ahead small{color:var(--mute);font-size:13px}
+.actbar .stat2{display:flex;align-items:center;gap:4px}
+.actbar .pick{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.actbar .pick button{min-height:38px;padding:0 10px 0 4px;display:flex;align-items:center;gap:6px;font-size:15px}
+.actbar .pick button i{width:30px;height:30px;display:block}.actbar .pick button i svg{width:100%;height:100%;display:block}
+.actbar .pick button.sel{border-color:var(--ok);box-shadow:inset 0 0 0 1px var(--ok)}
+.actbar .pick button.done{opacity:.5}
+.actbar .pick button small{font:500 12px Barlow;color:var(--mute)}
+.abtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.abtns button{min-height:48px;text-align:left;padding:4px 12px;line-height:1.15;position:relative}
+.abtns button small{display:block;font:500 12px Barlow;color:var(--mute);margin-top:2px}
+.abtns button.primary small{color:#ffe0d8}
+.abtns .endb{margin-left:auto}
+.abtns kbd{position:absolute;top:3px;right:4px;font:600 10px/1 Barlow;color:var(--mute);opacity:.8}
+.abtns button.primary kbd{color:#ffe0d8}
+.amates{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.amates .mate{display:flex;align-items:center;gap:6px}
+.amates .mate .av{width:30px;height:30px}
+.amates .mate b{font:600 15px "Barlow Condensed";margin-right:4px}.amates .mate small{color:#e8705f;font-size:13px}
+.amates button{min-height:36px;font-size:14px;padding:0 9px}
+.amates button small{font:500 11px Barlow;color:var(--mute)}
+.actbar .hint{margin:8px 0 0;font-size:13.5px}
+.dice{flex:none}
+.keybox{margin-top:4px}
+.keybox summary{cursor:pointer;list-style:none;display:inline-flex;gap:10px;align-items:center;min-height:36px;font:700 18px "Barlow Condensed";color:var(--bone)}
+.keybox summary::-webkit-details-marker{display:none}
+.keybox summary::after{content:"Show";font:600 14px "Barlow Condensed";color:var(--mute);border:1px solid var(--line);border-radius:6px;padding:2px 8px}
+.keybox[open] summary::after{content:"Hide"}
+.keybox .mapkey{margin-top:6px}
+.mapkey{margin:10px 0 0;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 14px;color:#cfc3b2;font-size:14px;line-height:1.25}
 .mapkey h3{grid-column:1/-1;margin:4px 0 0;font:700 18px "Barlow Condensed";color:var(--bone)}
 .mapkey>span{display:flex;align-items:center;gap:10px}
 .mapkey span span{display:block}
@@ -126,7 +171,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 </style>
 <main class="game">
   <section class="boardwrap">
-    <div class="zoombar" aria-label="Map zoom"><button id="zOut" title="Zoom out">−</button><button id="zFit" title="Fit the whole map">Fit</button><button id="zIn" title="Zoom in">+</button></div>
+    <div class="zoombar"><div class="turnline" id="turn"></div><span role="group" aria-label="Map zoom" style="display:flex;gap:6px"><button id="zOut" title="Zoom out">−</button><button id="zFit" title="Fit the whole map">Fit</button><button id="zIn" title="Zoom in">+</button></span></div>
     <div class="boardscroll" id="boardScroll">
     <div id="board" aria-label="Game board">
       <svg id="map" xmlns="http://www.w3.org/2000/svg"></svg>
@@ -135,8 +180,9 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
       <div class="banner" id="banner"></div>
     </div>
     </div>
+    <div class="actbar" id="actbar" aria-label="Actions"></div>
     <div class="dice" id="dice">Dice rolls show here.</div>
-    <div class="mapkey" id="mapkey"></div>
+    <details class="keybox" id="keybox" open><summary>Map key</summary><div class="mapkey" id="mapkey"></div></details>
   </section>
 
 <style>
@@ -217,9 +263,8 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 #log .kill{color:#f0d9b5}#log .hurt,#log .death{color:#ff7a6a}#log .warn{color:#f0a24a}#log .heat{color:#f5c95e}#log .loot{color:#9fd3e0}#log .win{color:#b6e39a}#log .sys{color:var(--mute)}
 </style>
   <aside class="side">
-    <div class="box turn" id="turn"></div>
-    <div class="box" id="obj"></div>
     <div class="box" id="card"></div>
+    <div class="box" id="obj"></div>
     <div class="box"><h2>Squad</h2><div class="team" id="team"></div></div>
     <div class="box"><h2>Log</h2><div id="log"></div></div>
   </aside>
@@ -250,7 +295,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 .gloss{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:15px}
 .gloss dt{font-weight:600;color:var(--bone)}
 .gloss dd{margin:0;color:#d0c4b2}
-#toast{position:fixed;left:50%;bottom:24px;translate:-50% 0;z-index:60;background:#0e0b0a;border:1px solid var(--blood);color:var(--ink);padding:10px 18px;border-radius:10px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:90vw}
+#toast{position:fixed;left:50%;top:84px;translate:-50% 0;z-index:60;background:#0e0b0a;border:1px solid var(--blood);color:var(--ink);padding:10px 18px;border-radius:10px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:90vw}
 #toast.show{opacity:1}
 </style>
 <section id="editor" aria-label="Op editor"></section>

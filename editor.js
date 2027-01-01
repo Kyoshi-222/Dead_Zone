@@ -1,4 +1,4 @@
-/* Dead Zone — op editor v0.17.1
+/* Dead Zone — op editor v0.19.0
    Make ops the way the board game does: lay modular 4×4 city blocks side by side, rotate them so their
    roads meet in two-lane streets, then drop markers (start, exit, crates, keycards, stashes, survivors,
    breaches) and write the briefing. Uses the same op format as content.js;
@@ -85,7 +85,7 @@
       return x;
     });
     const noT = map.tracks.map((tk, i) => (D().trainRoute(tk, D().trainCfg(op, i)).none ? i : -1)).filter(i => i >= 0);
-    return { editor: true, map, objs, noTrainTracks: noT, barricades: (op.barricades || []).map(b => ({ cell: cid(b), hp: 4 })), spawns: (op.spawns || []).map(p => (Array.isArray(p) ? { cell: cid(p), used: false } : { cell: cid(p.cell), used: false, act: !!p.act })),
+    return { editor: true, map, objs, noTrainTracks: noT, barricades: (op.barricades || []).map(b => ({ cell: cid(b), hp: 4 })), spawns: (op.spawns || []).map(p => D().normSpawn(p)).map(p => ({ cell: cid(p.cell), used: false, act: p.act, mix: p.mix, where: D().spawnWhere(map, cid(p.cell)) })),
       crates: (op.crates || []).map((c, i) => ({ cell: cid(c), idx: i, taken: false })), cratesNeeded: op.cratesNeeded || 0,
       breaches: (op.breaches || []).map(b => ({ cell: cid(b.cell), active: b.active })), exit: op.exit ? cid(op.exit) : -1,
       scav: [], hollows: [], racket: {}, bodies: [] };
@@ -354,7 +354,7 @@
       tiles: ed.pick ? 'Click a square on the map to place ' + tileDef(ed.pick).name + '. Esc to stop placing.' : 'Drag tiles from the left onto the map, or click a tile then click a square. Click a placed tile to rotate (R) or remove it (Delete). Turn tiles so their roads face each other: two lanes make a street.',
       markers: { start: 'Click a zone to put the squad\u2019s start there.', exit: 'Click a zone for the EXIT. A road at the map edge reads best.', crate: 'Click a zone to add a supply crate, or click a crate to select it.',
         key: 'Click a zone to put a keycard there. Then click the building it unlocks.', lock: 'Now click the building this keycard unlocks. Its doors stay padlocked until the keycard is taken.',
-        stash: 'Click a zone to put a bonus stash there (gear for whoever opens it).', barricade: 'Click a street, hall or track zone to barricade it. Click a barricade to remove it.', spawn: 'Click a corridor zone to put a spawn point there. It wakes once, when a door into that corridor first opens. Click one to set it up (ambush) or remove it.', survivor: 'Click a zone (inside a building works best) to hide a survivor there. Rescuing them is a bonus.', breach: 'Click a zone to add a breach (where the Hollow come in), or click one to set it up. Road ends at the map edge work best.', erase: 'Click a zone to remove its marker.' }[ed.tool],
+        stash: 'Click a zone to put a bonus stash there (gear for whoever opens it).', barricade: 'Click a street, hall or track zone to barricade it. Click a barricade to remove it.', spawn: 'Click any zone (not the track) to put a spawn point there. In a corridor it wakes when a door into it opens; in a room it fires when the building opens; out in the open its Hollow start on the board. Click one to choose what spawns.', survivor: 'Click a zone (inside a building works best) to hide a survivor there. Rescuing them is a bonus.', breach: 'Click a zone to add a breach (where the Hollow come in), or click one to set it up. Road ends at the map edge work best.', erase: 'Click a zone to remove its marker.' }[ed.tool],
       mission: 'Name the op and decide how many crates unlock the exit. The briefing can write itself from the map.',
       test: 'Playtest the op, save it, or share it as a code.'
     };
@@ -395,6 +395,8 @@
     Object.assign(all[k], patch);
     o.trains = all; o.train = all[0];
   }
+  // a spawn point as stored (keeps an all-zero exact mix, so the panel doesn't flip to "surge card" mid-edit)
+  const rawSp = x => (Array.isArray(x) ? { cell: x, act: false, mix: null } : { cell: x.cell, act: !!x.act, mix: x.mix || null });
   function toolBtn(k, label, icon) { return '<button data-e="tool" data-v="' + k + '" class="' + (ed.tool === k ? 'on' : '') + '"><i class="mk-' + k + '">' + icon + '</i>' + label + '</button>'; }
 
   function panel() {
@@ -411,11 +413,19 @@
       let h = '<h3 class="lab">Place markers</h3><div class="tools">' + toolBtn('start', 'Start', '\u25cf') + toolBtn('exit', 'Exit', '\u00bb') + toolBtn('crate', 'Crate', '\u25a0') + toolBtn('breach', 'Breach', '\u2739') +
         toolBtn('key', 'Keycard', 'K') + toolBtn('stash', 'Stash', 'S') + toolBtn('survivor', 'Survivor', 'R') + toolBtn('barricade', 'Barricade', '#') + toolBtn('spawn', 'Spawn point', '!') + toolBtn('erase', 'Erase', '\u2715') + '</div>' +
         '<div class="row"><button data-e="suggest">Suggest markers for me</button></div>' +
-        '<p class="hint">You need a start and an exit. Crates unlock the exit (you can ask for only some of them). Keycards padlock a building until they\u2019re taken; stashes and survivors are bonus objectives. Breaches are where the Hollow come in every round. Barricades block a zone until burned with a Molotov (or battered down by the Hollow); one on the track stops trains coming in. Crates, objectives and breaches can sit on the track: they ride the train.</p>';
+        '<p class="hint">You need a start and an exit. Crates unlock the exit (you can ask for only some of them). Keycards padlock a building until they\u2019re taken; stashes and survivors are bonus objectives. Breaches are where the Hollow come in every round. Spawn points place Hollow once: from the start in the open, or when their room or corridor is opened. Barricades block a zone until burned with a Molotov (or battered down by the Hollow); one on the track stops trains coming in. Crates, objectives and breaches can sit on the track: they ride the train.</p>';
       if (ed.sel && ed.sel.kind === 'spawn') {
-        const sp = op.spawns[ed.sel.idx], act = !Array.isArray(sp) && sp.act;
-        h += '<div class="selbox"><h3 class="lab">Spawn point ' + (ed.sel.idx + 1) + '</h3><p class="hint">Wakes once, when a door into its corridor first opens.</p>' +
-          '<label class="chk"><input type="checkbox" data-f="sact"' + (act ? ' checked' : '') + '> Ambush: what appears here acts straight away (one activation; a Sprinter gets its two actions)</label>' +
+        const sp = rawSp(op.spawns[ed.sel.idx]), m = D().buildMap(op), W = m.w, where = D().spawnWhere(m, sp.cell[0] * W + sp.cell[1]);
+        const sc = op.start && m.cells[op.start[0] * W + op.start[1]], cel = m.cells[sp.cell[0] * W + sp.cell[1]];
+        const early = where === 'open' || (sc && ((where === 'hall' && sc.hn === cel.hn) || (where === 'room' && sc.t === 'room' && sc.b === cel.b)));
+        const when = early ? (where === 'open' ? 'Out in the open: these Hollow are on the board when the op starts.' : 'In the area the squad starts in: these Hollow are there from the first turn.')
+          : where === 'room' ? 'In a building: when the building is opened, this room gets these Hollow instead of a random surge.' : 'In a corridor: wakes once, when a door into the corridor first opens.';
+        const HT = [['shambler', 'Shamblers'], ['sprinter', 'Sprinters'], ['brute', 'Brutes'], ['behemoth', 'Behemoths']];
+        h += '<div class="selbox"><h3 class="lab">Spawn point ' + (ed.sel.idx + 1) + '</h3><p class="hint">' + when + '</p>' +
+          '<label>What spawns <select data-f="smode"><option value="card"' + (sp.mix ? '' : ' selected') + '>A surge card (random, grows with the Heat)</option><option value="mix"' + (sp.mix ? ' selected' : '') + '>Exactly these Hollow</option></select></label>' +
+          (sp.mix ? '<div class="mixgrid">' + HT.map(([t, n]) => '<label><span>' + n + '</span><input type="number" min="0" max="30" step="1" data-f="smix" data-v="' + t + '" value="' + (sp.mix[t] || 0) + '"></label>').join('') + '</div>' +
+            '<p class="hint">Exact spawns ignore the usual figure limits, so you can set up a boss fight.</p>' : '<p class="hint">Never empty: if the card brings nothing, one Shambler appears.</p>') +
+          (early ? '' : '<label class="chk"><input type="checkbox" data-f="sact"' + (sp.act ? ' checked' : '') + '> Ambush: what appears here acts straight away (one activation; a Sprinter gets its two actions)</label>') +
           '<div class="row"><button data-e="delsel">Remove spawn point</button></div></div>';
       }
       if (ed.sel && ed.sel.kind === 'obj') {
@@ -591,9 +601,11 @@
     switch (ed.tool) {
       case 'spawn': {
         if (pi >= 0) { ed.sel = { kind: 'spawn', idx: pi }; return render(); }
-        const m = D().buildMap(op);
-        if (m.cells[r * m.w + c].f !== 'hall') return toast('Spawn points go in corridors (hall zones). They wake when a door into the corridor opens.');
-        change(o => { o.spawns.push({ cell, act: false }); }, true);
+        const m = D().buildMap(op), where = D().spawnWhere(m, r * m.w + c);
+        if (where === 'rail') return toast('Spawn points can\u2019t go on the track. Put a breach on the train instead.');
+        if (op.start && same(op.start, cell)) return toast('That\u2019s the start zone.');
+        // out in the open it's a Hollow already on the board, so default to one Shambler rather than a random card
+        change(o => { o.spawns.push(where === 'open' ? { cell, act: false, mix: { shambler: 1 } } : { cell, act: false }); }, true);
         ed.sel = { kind: 'spawn', idx: ed.op.spawns.length - 1 }; return render();
       }
       case 'barricade': {
@@ -742,7 +754,17 @@
       case 'auto': return change(o => { o.autoBrief = t.checked; });
       case 'tfirst': return change(o => setTrain(o, +(t.dataset.k || 0), { first: +t.value }));
       case 'tchance': return change(o => setTrain(o, +(t.dataset.k || 0), { chance: +t.value }));
-      case 'sact': return change(o => { const sp = o.spawns[ed.sel.idx]; o.spawns[ed.sel.idx] = { cell: Array.isArray(sp) ? sp : sp.cell, act: t.checked }; }, true);
+      case 'sact': return change(o => { const sp = rawSp(o.spawns[ed.sel.idx]); o.spawns[ed.sel.idx] = Object.assign(sp, { act: t.checked }); }, true);
+      case 'smode': return change(o => { const sp = rawSp(o.spawns[ed.sel.idx]); sp.mix = t.value === 'mix' ? (sp.mix || { shambler: 1 }) : null; o.spawns[ed.sel.idx] = sp; }, true);
+      case 'smix': {
+        if (live) return;   // apply on change, so typing "12" doesn't re-render after the "1"
+        return change(o => {
+          const sp = rawSp(o.spawns[ed.sel.idx]), mix = Object.assign({}, sp.mix || {});
+          mix[t.dataset.v] = Math.max(0, Math.min(30, Math.floor(+t.value || 0)));
+          // all zeros: keep the exact mode with nothing in it rather than flipping to a card under the designer
+          sp.mix = mix; o.spawns[ed.sel.idx] = { cell: sp.cell, act: sp.act, mix };
+        }, true);
+      }
       case 'tdir': return change(o => setTrain(o, +(t.dataset.k || 0), { dir: t.value }));
       case 'triders': return change(o => setTrain(o, +(t.dataset.k || 0), { hollow: t.checked }));
       case 'need': if (live) return; return change(o => { o.cratesNeeded = Math.max(0, Math.min(o.crates.length, Math.floor(+t.value || 0))); });
