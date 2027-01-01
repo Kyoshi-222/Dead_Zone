@@ -1,11 +1,11 @@
-/* Dead Zone — UI v0.25.6
+/* Dead Zone — UI v0.25.12
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
   const D = DZ, C = DZ_CONTENT;
   const $ = id => document.getElementById(id);
   const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const PCOL = ['#f0c75e', '#5ec8d8', '#f08a6c', '#a98bf0'];
+  const PCOL = ['#f0c75e', '#5ec8d8', '#f08a6c', '#a98bf0', '#8fd46a', '#f07ab8'];
   const FLOORS = ['#5b4635', '#4a3e4b', '#3d4a43', '#5c4a30', '#4b4038', '#3c4553', '#57403e', '#47503a', '#50463a'];
   const SLOTNAME = { h0: 'Left hand', h1: 'Right hand', p0: 'Pack 1', p1: 'Pack 2', p2: 'Pack 3' };
   const HORDER = ['fallen', 'behemoth', 'brute', 'sprinter', 'shambler'];
@@ -89,7 +89,7 @@
   /* ---------- bots: watch the squad play itself ---------- */
   // A player marked as a bot plays its scavengers on a timer. Pause any time, step one action at a time,
   // change the speed, or take over (every player becomes human again).
-  const BOT_SPEED = { slow: 1300, normal: 650, fast: 160 };
+  const BOT_SPEED = { slow: 1300, normal: 650, fast: 250, max: 70 }, SPEEDS = ['slow', 'normal', 'fast', 'max'];
   const botPlayer = i => !!(S && S.players[i] && S.players[i].bot);
   const anyBots = () => !!(S && S.players.some(p => p.bot));
   function botsTurn() {
@@ -123,21 +123,24 @@
     if (S.lastRoll && S.lastRoll.id && S.lastRoll.id !== ui.rollId) { ui.rollId = S.lastRoll.id; showCombat(S.lastRoll); }
     flow();
   }
+  // Four small buttons: play/pause, slower, faster, take over. Symbols keep them narrow enough for a phone.
   function botBar() {
     if (!anyBots()) return '';
-    const sp = ui.botSpeed || 'normal';
-    return '<span class="botbar"><button data-bot="pause" title="' + (ui.botPaused ? 'Let the bots play' : 'Pause the bots') + '">' + (ui.botPaused ? '\u25B6 Play' : '\u23F8 Pause') + '</button>' +
-      '<button data-bot="step" title="One bot action"' + (ui.botPaused ? '' : ' disabled') + '>Step</button>' +
-      ['slow', 'normal', 'fast'].map(k => '<button data-bot="speed" data-v="' + k + '" class="' + (sp === k ? 'on' : '') + '">' + k[0].toUpperCase() + k.slice(1) + '</button>').join('') +
-      '<button data-bot="take" title="Every player becomes human again">Take over</button></span>';
+    const sp = SPEEDS.indexOf(ui.botSpeed || 'normal'), nm = ['Slow', 'Normal', 'Fast', 'Max'];
+    return '<button data-bot="pause" title="' + (ui.botPaused ? 'Let the bots play' : 'Pause the bots') + '" aria-label="' + (ui.botPaused ? 'Play' : 'Pause') + '" class="pz">' + (ui.botPaused ? '\u25B6' : '\u275A\u275A') + '</button>' +
+      '<button data-bot="slower" title="Slower (now ' + nm[sp] + ')" aria-label="Slower"' + (sp <= 0 ? ' disabled' : '') + '>\u00AB</button>' +
+      '<button data-bot="faster" title="Faster (now ' + nm[sp] + ')" aria-label="Faster"' + (sp >= SPEEDS.length - 1 ? ' disabled' : '') + '>\u00BB</button>' +
+      '<button data-bot="take" class="take" title="Every player becomes human again"><span class="lg">Take over</span><span class="sm" aria-label="Take over">\u270B</span></button>';
   }
   function onBotClick(e) {
     const b = e.target.closest('[data-bot]');
     if (!b) return;
     const k = b.dataset.bot;
     if (k === 'pause') { ui.botPaused = !ui.botPaused; render(); if (!ui.botPaused) { if (S.phase === 'hollows') flow(); else botSchedule(); } }
-    else if (k === 'step') { if (S.phase === 'hollows') runHollows(); else botSchedule(true); }
-    else if (k === 'speed') { ui.botSpeed = b.dataset.v; render(); botSchedule(); }
+    else if (k === 'slower' || k === 'faster') {
+      const i = Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(ui.botSpeed || 'normal') + (k === 'faster' ? 1 : -1)));
+      ui.botSpeed = SPEEDS[i]; render(); botSchedule(); toast('Bot speed: ' + ['Slow', 'Normal', 'Fast', 'Max'][i]);
+    }
     else if (k === 'take') { S.players.forEach(p => { p.bot = false; }); ui.botPaused = false; clearTimeout(ui.botT); save(); ui.handoff = handoffKey(); render(); flow(); toast('You have the squad.'); }
   }
 
@@ -215,7 +218,7 @@
     closeModal();
     banner('The Hollow move\u2026');
     render();
-    const k = anyBots() ? { slow: 1.3, normal: 1, fast: 0.3 }[ui.botSpeed || 'normal'] : 1;
+    const k = anyBots() ? { slow: 1.3, normal: 1, fast: 0.4, max: 0.15 }[ui.botSpeed || 'normal'] : 1;
     await wait(700 * k);
     while (S.phase === 'hollows') {
       const step = D.hollowStep(S);
@@ -237,7 +240,7 @@
     if (vw > 980) {
       // wide: fill the screen below the top bar, leaving room for the action bar under the board
       const sc = $('boardScroll'), top = sc ? sc.getBoundingClientRect().top + scrollY : 120;
-      return Math.round(Math.max(260, vh - top - 250));
+      return Math.round(Math.max(260, vh - top - 300)); // room under the map for the turn line and the action bar
     }
     return Math.round(vw > 600 ? vh * 0.62 : vh * 0.54);
   }
@@ -261,12 +264,12 @@
     sc.scrollTo({ left: x - sc.clientWidth / 2, top: y - sc.clientHeight / 2, behavior: smooth ? 'smooth' : 'auto' });
   }
   function zoomBy(f) { const b = $('board'); const cur = b.clientWidth / S.map.w; ui.zoom = Math.max(24, Math.min(140, cur * f)); sizeBoard(); const sc = selScav(); if (sc) scrollToCell(sc.cell); }
-  $('turn').addEventListener('click', onBotClick);
+  $('botctl').addEventListener('click', onBotClick);
   $('zIn').addEventListener('click', () => zoomBy(1.25));
   $('zOut').addEventListener('click', () => zoomBy(0.8));
   $('zFit').addEventListener('click', () => { ui.zoom = ui.zoom === 'fit' ? null : 'fit'; sizeBoard(); });
   new ResizeObserver(() => sizeBoard()).observe($('boardScroll'));
-  addEventListener('resize', () => sizeBoard());
+  addEventListener('resize', () => { sizeBoard(); fitTurn(); });
   new ResizeObserver(() => sizeBoard()).observe(document.querySelector('header.top'));
   addEventListener('orientationchange', () => setTimeout(sizeBoard, 250));
 
@@ -495,7 +498,9 @@
         }
         e.classList.toggle('sm', v.s < 0.35);
         e.classList.toggle('act', x.id === ui.sel && !ui.preview);
-        e.classList.toggle('done', x.done && S.phase === 'players');
+        const st = scState(x);
+        e.classList.toggle('done', st === 'done'); e.classList.toggle('acting', st === 'acting'); e.classList.toggle('other', st === 'other');
+        e.style.setProperty('--pc', PCOL[x.owner] || '#e8b13a');
       }
     });
     ui.hpos = nextH;
@@ -618,6 +623,23 @@
     $('bUndo').disabled = ui.busy || !undo.length || ui.preview || S.phase !== 'players';
   }
 
+  // At a glance: 'acting' = started its activation and hasn't ended it (glows), 'done' = spent (grey),
+  // 'other' = belongs to a player who isn't up right now (faded, dashed ring in its owner's colour).
+  function fitTurn() {
+    const box = document.querySelector('#turn .tsc'), t = box && box.firstChild;
+    if (!t) return;
+    t.classList.remove('roll'); t.style.removeProperty('--d');
+    const over = t.scrollWidth - box.clientWidth;
+    if (over > 2) { t.style.setProperty('--d', -(over + 4) + 'px'); t.style.animationDuration = Math.max(5, 3 + over / 28) + 's'; t.classList.add('roll'); }
+  }
+  function scState(x) {
+    if (ui.preview || S.phase !== 'players' || x.dead || x.escaped) return '';
+    if (x.done) return 'done';
+    if (S.active === x.id) return 'acting';
+    if (S.players.length > 1 && x.owner !== D.currentPlayer(S)) return 'other';
+    return '';
+  }
+  // Under the map: who's up and what to do next, on one line. Text too long for the line slides back and forth.
   function renderTurn() {
     const el = $('turn'), cp = D.currentPlayer(S), p = S.players[cp];
     el.style.setProperty('--pc', PCOL[cp]);
@@ -628,12 +650,14 @@
       const act = S.active != null && D.getScav(S, S.active);
       const left = S.scav.filter(x => x.owner === cp && !x.dead && !x.escaped && !x.done).map(x => x.name);
       msg = act ? act.name + ' is acting. Spend actions, then press End activation.'
-        : left.length + ' scavenger' + (left.length === 1 ? '' : 's') + ' still to act. Pick one under the map, then act.';
-      if (botPlayer(cp)) { h = (S.players.length > 1 ? p.name : 'Bots') + (ui.botPaused ? ' (paused)' : ' playing'); msg = ui.botWhy || 'Thinking\u2026'; }
+        : left.length + ' scavenger' + (left.length === 1 ? '' : 's') + ' still to act. Pick one, then act.';
+      if (botPlayer(cp)) { h = (S.players.length > 1 ? p.name + ' (bot)' : 'Bots') + (ui.botPaused ? ' \u00b7 paused' : ' playing'); msg = ui.botWhy || 'Thinking\u2026'; }
     } else if (S.phase === 'hollows') { h = 'The Hollow move'; msg = 'Attacks, then movement, then the breaches surge.'; }
     else if (S.phase === 'won') { h = 'Op complete'; msg = S.result; }
     else { h = 'Op failed'; msg = S.result; }
-    el.innerHTML = '<b>' + esc(h) + '</b><span>' + esc(msg) + '</span>' + botBar();
+    if (el.dataset.txt !== h + '|' + msg) { el.dataset.txt = h + '|' + msg; el.title = h + ': ' + msg; el.innerHTML = '<b>' + esc(h) + '</b><span class="tsc"><span class="tin">' + esc(msg) + '</span></span>'; fitTurn(); }
+    const bc = $('botctl'), bb = botBar();
+    bc.innerHTML = bb; bc.hidden = !bb; bc.style.setProperty('--pc', PCOL[cp]);
   }
 
   const trainOf = tk => (S.trains || []).find(t => t.track === (tk || 0));
@@ -770,18 +794,15 @@
   function renderActs() {
     const el = $('actbar'), sc = selScav(), cp = D.currentPlayer(S);
     el.style.setProperty('--pc', PCOL[cp]);
-    if (ui.preview) { el.innerHTML = '<p class="hint" style="margin:0">Set up your squad to begin.</p>'; return; }
-    if (S.phase === 'hollows') { el.innerHTML = '<div class="ahead"><h2>The Hollow move</h2><small>Attacks, then movement, then the breaches surge.</small></div>'; return; }
-    if (S.phase === 'won' || S.phase === 'lost') { el.innerHTML = '<div class="ahead"><h2>' + (S.phase === 'won' ? 'Op complete' : 'Op failed') + '</h2><small>' + esc(S.result || '') + '</small></div>'; return; }
-    if (botPlayer(cp) && !ui.botPaused) {
-      el.innerHTML = '<div class="ahead"><h2>Bots are playing</h2><small>' + esc(ui.botWhy || '') + '</small></div><p class="hint" style="margin:6px 0 0">Pause above the map to look around or step one action at a time. Take over to play the rest yourself.</p>';
-      return;
-    }
+    // the turn line above already says what's happening in these states, so the action bar steps aside
+    const idle = ui.preview || S.phase === 'hollows' || S.phase === 'won' || S.phase === 'lost' || (botPlayer(cp) && !ui.botPaused);
+    el.style.display = idle ? 'none' : '';
+    if (idle) { el.innerHTML = ''; return; }
     // quick picker: this player's scavengers still in the fight
     const mine = S.scav.filter(x => x.owner === cp && !x.dead && !x.escaped);
     const picker = '<div class="pick">' + mine.map(x => {
       const st = x.done ? 'done' : S.active === x.id ? 'acting' : (D.maxActions(x) - x.used) + ' act';
-      return '<button data-sid="' + x.id + '" class="' + (x.id === ui.sel ? 'sel' : '') + (x.done ? ' done' : '') + '" title="Select ' + esc(x.name) + '"><i>' + DZ_ART.portrait(x) + '</i>' + esc(x.name) + ' <small>' + st + '</small></button>';
+      return '<button data-sid="' + x.id + '" class="' + (x.id === ui.sel ? 'sel' : '') + ' ' + scState(x) + '" style="--pc:' + PCOL[x.owner] + '" title="Select ' + esc(x.name) + '"><i>' + DZ_ART.portrait(x) + '</i>' + esc(x.name) + ' <small>' + st + '</small></button>';
     }).join('') + '</div>';
     if (!sc) { el.innerHTML = '<div class="ahead">' + picker + '</div>'; return; }
     const ctl = !ui.busy && D.canControl(S, sc), o = ctl ? D.options(S, sc) : null;
@@ -977,7 +998,7 @@
     $('team').innerHTML = S.scav.map(x => {
       const t = tierInfo(x.xp);
       const st = x.dead ? 'dead' : x.escaped ? 'escaped' : S.phase !== 'players' ? '' : x.done ? 'done' : S.active === x.id ? 'acting \u00b7 ' + (D.maxActions(x) - x.used) + ' left' : (D.maxActions(x) - x.used) + ' actions';
-      return '<button class="tm' + (x.id === ui.sel ? ' sel' : '') + (x.dead ? ' dead' : '') + '" data-sid="' + x.id + '"><i class="dot">' + DZ_ART.portrait(x) + '</i><span>' + esc(x.name) +
+      return '<button class="tm' + (x.id === ui.sel ? ' sel' : '') + (x.dead ? ' dead' : '') + ' ' + scState(x) + '" style="--pc:' + PCOL[x.owner] + '" data-sid="' + x.id + '"><i class="dot">' + DZ_ART.portrait(x) + '</i><span>' + esc(x.name) +
         (S.players.length > 1 ? ' <small>' + esc(S.players[x.owner].name) + '</small>' : '') + '<br><small>' + '\u2665'.repeat(Math.max(0, x.hp)) + ' \u00b7 ' + x.xp + ' heat</small></span>' +
         '<span class="heatchip" style="background:' + t.color + ';font:700 13px Barlow Condensed">' + t.id + '</span><span class="st">' + esc(st) + '</span></button>';
     }).join('');
@@ -1023,13 +1044,6 @@
   }
   const diceHtml = (R, cls) => (R.first ? R.first.map(d => '<span class="die old' + (d >= R.need ? ' hit' : '') + '">' + d + '</span>').join('') + '<span class="arrow">\u2192</span>' : '') +
     (R.rolls || []).map(d => '<span class="die' + (cls || '') + (d >= R.need ? ' hit' : '') + '" data-v="' + d + '">' + d + '</span>').join('');
-
-  function renderDice() {
-    const R = S.lastRoll, el = $('dice');
-    if (!R || !R.id) { el.textContent = R ? (R.who + ' \u00b7 ' + R.weapon) : 'Dice rolls show here.'; return; }
-    const T = combatText(R);
-    el.innerHTML = '<b class="dt ' + T.tone + '">' + esc(T.title) + '</b><span>' + esc(T.head) + '</span>' + diceHtml(R) + '<span class="dl">' + esc(T.lines.join(' ')) + '</span>';
-  }
 
   function showCombat(R) {
     // let a car explosion play before the readout covers it
@@ -1101,7 +1115,7 @@
     if (!S) return;
     const kk = S.opId + '|' + (S.cars || []).length + '|' + !!S.herd + '|' + (S.items || []).length;
     if (ui.keyK !== kk) { ui.keyK = kk; renderKey(); }
-    renderHeader(); renderBoard(); renderTurn(); renderObj(); renderCard(); renderActs(); renderTeam(); renderLog(); renderDice();
+    renderHeader(); renderBoard(); renderTurn(); renderObj(); renderCard(); renderActs(); renderTeam(); renderLog();
   }
 
   /* ---------- modals ---------- */
@@ -1213,12 +1227,12 @@
       '<h3>Difficulty</h3><div class="players">' + Object.keys(C.surgeDecks).map(k => '<button data-m="diff" data-v="' + k + '" class="' + ((cfg.difficulty || 'standard') === k ? 'on' : '') + '">' + esc(C.surgeDecks[k].name) + '</button>').join('') + '</div><p class="hint">' + esc(C.surgeDecks[cfg.difficulty || 'standard'].desc) + '</p>' +
       '<h3>Starting gear</h3><div class="players"><button data-m="kit" data-v="1" class="' + (cfg.kit !== false ? 'on' : '') + '">Signature + dealt kit</button><button data-m="kit" data-v="0" class="' + (cfg.kit === false ? 'on' : '') + '">Signature only</button></div>' +
       '<p class="hint">' + (cfg.kit !== false ? 'Everyone keeps their signature gear, then the starter kit (' + C.startingKit.map(g => C.gear[g].name).join(', ') + ') is dealt at random as evenly as possible. With fewer than ' + C.startingKit.length + ' scavengers, some get two.' : 'Each scavenger starts with only their signature gear. Leaner, and harder.') + '</p>' +
-      '<h3>Players</h3><div class="players">' + [1, 2, 3, 4].map(n => '<button data-m="np" data-v="' + n + '" class="' + (cfg.players.length === n ? 'on' : '') + '">' + n + (n === 1 ? ' (solo)' : '') + '</button>').join('') + '</div>' +
+      '<h3>Players</h3><div class="players">' + [1, 2, 3, 4, 5, 6].map(n => '<button data-m="np" data-v="' + n + '" class="' + (cfg.players.length === n ? 'on' : '') + '">' + n + (n === 1 ? ' (solo)' : '') + '</button>').join('') + '</div>' +
       (cfg.players.length > 1 ? '<div class="players" style="margin-top:8px">' + cfg.players.map((p, i) => '<input id="pn' + i + '" value="' + esc(p.name) + '" aria-label="Player ' + (i + 1) + ' name" style="border-color:' + PCOL[i] + '">').join('') + '</div><p class="hint">Players take turns on this screen, passing it along. Each one controls their own scavengers.</p>' : '<p class="hint">Solo: you control the whole squad.</p>') +
       '<h3>Bots</h3><div class="players">' + (cfg.players.length === 1
         ? '<button data-m="bot" data-v="0" class="' + (cfg.players[0].bot ? '' : 'on') + '">I play</button><button data-m="bot" data-v="1" class="' + (cfg.players[0].bot ? 'on' : '') + '">Bots play, I watch</button>'
         : cfg.players.map((p, i) => '<button data-m="botp" data-v="' + i + '" class="' + (p.bot ? 'on' : '') + '" style="border-color:' + PCOL[i] + '">' + esc(p.name) + ': ' + (p.bot ? 'bot' : 'human') + '</button>').join('')) +
-        '<button data-m="bottest">Bot test: play it 20+ times\u2026</button></div><p class="hint">' + (cfg.players.some(p => p.bot) ? 'Bots play their scavengers on their own; pause, step, change speed or take over from above the map.' : 'Let bots play to watch the flow of an op, or run a bot test to see how hard it is.') + '</p>' +
+        '<button data-m="bottest">Bot test: play it 20+ times\u2026</button></div><p class="hint">' + (cfg.players.some(p => p.bot) ? 'Bots play their scavengers on their own; pause, change speed or take over from the top bar.' : 'Let bots play to watch the flow of an op, or run a bot test to see how hard it is.') + '</p>' +
       '<h3>Squad</h3><p class="hint">Pick 1\u20136 scavengers. Four is the classic size.' + (RR.req.length ? ' This op needs ' + RR.req.map(id => esc((ALLCH().find(r => r.id === id) || {}).name || id)).join(', ') + '.' : '') + ' Survivors you rescue and bring home join the roster.</p><div class="roster">' +
       ALLCH().map(r => {
         const on = r.id in cfg.picks, lockd = !UL.has(r.id), why = RR.saved.has(r.id) ? 'You rescue them on this op' : RR.ex.has(r.id) ? 'Not on this op' : lockd ? 'Locked: rescue them on an op to unlock' : '', req = RR.req.includes(r.id);
@@ -1310,7 +1324,7 @@
   });
   $('mbox').addEventListener('change', e => {
     const t = e.target;
-    if (t.dataset.pick) { readNames(); if (t.checked) { if (Object.keys(ui.cfg.picks).length >= 6) { t.checked = false; return toast('Six scavengers at most.'); } ui.cfg.picks[t.dataset.pick] = 0; } else delete ui.cfg.picks[t.dataset.pick]; showSetup(); }
+    if (t.dataset.pick) { readNames(); if (t.checked) { if (Object.keys(ui.cfg.picks).length >= 6) { t.checked = false; return toast('Six scavengers at most.'); } { const cnt = ui.cfg.players.map((_, i) => Object.values(ui.cfg.picks).filter(o => o === i).length); ui.cfg.picks[t.dataset.pick] = cnt.indexOf(Math.min(...cnt)); } } else delete ui.cfg.picks[t.dataset.pick]; showSetup(); }
     if (t.dataset.own) ui.cfg.picks[t.dataset.own] = +t.value;
   });
 
