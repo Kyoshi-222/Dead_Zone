@@ -48,6 +48,13 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 .heatchip{display:inline-block;padding:2px 8px;border-radius:6px;color:#140f0c;font-weight:700}
 .top .sp{flex:1}
 .top nav{display:flex;gap:8px;flex-wrap:wrap}
+/* turn, bot controls and zoom live in the top bar, right of New game; they take a row of their own when the bar is narrow */
+.top .topctl{flex:1 1 440px;min-width:0}
+.top .topctl .zgrp{display:flex;gap:6px;flex:none}
+.top .topctl .turnline{min-height:38px;padding:4px 10px}
+.top .topctl .turnline b{font-size:17px}
+.top .topctl .turnline span{font-size:13px}
+body.editing .top .topctl{display:none}
 </style>
 <header class="top">
   <h1>DEAD <span>ZONE</span></h1>
@@ -55,13 +62,13 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
   <div class="stat"><b id="hHeat"></b><small>Surge Heat</small></div>
   <div class="stat"><b id="hCrates">0 / 4</b><small>Crates</small></div>
   <div class="stat"><b id="hHol">0</b><small>Hollow on board</small></div>
-  <div class="sp"></div>
   <nav>
     <button id="bUndo" title="Undo (U)">Undo</button>
     <button id="bEdit">Op editor</button>
     <button id="bRules">Rules</button>
     <button id="bNew">New game</button>
   </nav>
+  <div class="zoombar topctl"><div class="turnline" id="turn"></div><span class="zgrp" role="group" aria-label="Map zoom"><button id="zOut" title="Zoom out">−</button><button id="zFit" title="Fit the whole map">Fit</button><button id="zIn" title="Zoom in">+</button></span></div>
 </header>
 
 <style>
@@ -80,7 +87,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 @media(max-width:980px){.boardscroll{max-height:62vh}}
 @media(max-width:600px){.boardscroll{max-height:54vh}.top h1{font-size:30px}.top nav button{min-height:38px;padding:0 10px}.top{gap:6px 14px;padding:8px 12px}.stat b{font-size:17px}
   .abtns button{flex:1 1 calc(50% - 8px)}.abtns .endb{flex-basis:100%;margin-left:0}.actbar .pick{margin-left:0}}
-#board{position:relative;width:100%;margin:0 auto;aspect-ratio:1;border:8px solid #0b0908;border-radius:6px;background:#0b0908;box-shadow:0 0 0 1px #3b3029,0 18px 50px #000a;user-select:none;-webkit-user-select:none;cursor:default}
+#board{position:relative;box-sizing:content-box;width:calc(100% - 16px);margin:0 auto;aspect-ratio:1;border:8px solid #0b0908;border-radius:6px;background:#0b0908;box-shadow:0 0 0 1px #3b3029,0 18px 50px #000a;user-select:none;-webkit-user-select:none;cursor:default}
 #map{position:absolute;inset:0;width:100%;height:100%;display:block}
 #map .tgt{cursor:pointer}
 #map .pulse{animation:pulse .9s infinite alternate}
@@ -212,7 +219,6 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 </style>
 <main class="game">
   <section class="boardwrap">
-    <div class="zoombar"><div class="turnline" id="turn"></div><span role="group" aria-label="Map zoom" style="display:flex;gap:6px"><button id="zOut" title="Zoom out">−</button><button id="zFit" title="Fit the whole map">Fit</button><button id="zIn" title="Zoom in">+</button></span></div>
     <div class="boardscroll" id="boardScroll">
     <div id="board" aria-label="Game board">
       <svg id="map" xmlns="http://www.w3.org/2000/svg"></svg>

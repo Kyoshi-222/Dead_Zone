@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.25.5
+/* Dead Zone — UI v0.25.6
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -229,14 +229,28 @@
 
   /* ---------- board ---------- */
   /* Board size: fit the map to the space, but keep zones readable (scroll on big maps). Zoom buttons override. */
+  // The board's scroll box height is set here (not in CSS) so Fit measures exactly the box it has to fit in.
+  // The layout viewport height (documentElement.clientHeight) is the visible height on iPad Safari too,
+  // toolbars excluded, and it doesn't change when you pinch-zoom.
+  function boardBoxH() {
+    const vh = document.documentElement.clientHeight || innerHeight, vw = innerWidth;
+    if (vw > 980) {
+      // wide: fill the screen below the top bar, leaving room for the action bar under the board
+      const sc = $('boardScroll'), top = sc ? sc.getBoundingClientRect().top + scrollY : 120;
+      return Math.round(Math.max(260, vh - top - 250));
+    }
+    return Math.round(vw > 600 ? vh * 0.62 : vh * 0.54);
+  }
   function sizeBoard() {
     if (!S) return;
-    const { w, h } = S.map, sc = $('boardScroll'), b = $('board');
-    const wide = innerWidth > 980, availW = Math.max(200, sc.clientWidth - 16), availH = Math.max(240, innerHeight - (wide ? 410 : 300));
-    const fit = Math.min(availW / w, availH / h, 110);
-    const cell = ui.zoom === 'fit' ? fit : typeof ui.zoom === 'number' ? ui.zoom : Math.max(fit, 54);
+    const { w, h } = S.map, sc = $('boardScroll'), b = $('board'), BORDER = 16;
+    const boxH = boardBoxH();
+    sc.style.maxHeight = boxH + 'px';
+    const availW = Math.max(200, sc.clientWidth - BORDER - 2), availH = Math.max(120, boxH - BORDER - 2);
+    const fit = Math.max(8, Math.min(availW / w, availH / h, 110));
+    const cell = ui.zoom === 'fit' ? Math.floor(fit * 100) / 100 : typeof ui.zoom === 'number' ? ui.zoom : Math.max(fit, 54);
     b.style.aspectRatio = w + ' / ' + h;
-    b.style.width = Math.round(cell * w + 16) + 'px';
+    b.style.width = (cell * w).toFixed(2) + 'px';
     b.classList.toggle('tiny', cell < 64);
   }
   function scrollToCell(cell, smooth) {
@@ -246,12 +260,15 @@
     const x = (cell % w + 0.5) / w * b.clientWidth, y = (Math.floor(cell / w) + 0.5) / h * b.clientHeight;
     sc.scrollTo({ left: x - sc.clientWidth / 2, top: y - sc.clientHeight / 2, behavior: smooth ? 'smooth' : 'auto' });
   }
-  function zoomBy(f) { const b = $('board'); const cur = (b.clientWidth - 16) / S.map.w; ui.zoom = Math.max(24, Math.min(140, cur * f)); sizeBoard(); const sc = selScav(); if (sc) scrollToCell(sc.cell); }
+  function zoomBy(f) { const b = $('board'); const cur = b.clientWidth / S.map.w; ui.zoom = Math.max(24, Math.min(140, cur * f)); sizeBoard(); const sc = selScav(); if (sc) scrollToCell(sc.cell); }
   $('turn').addEventListener('click', onBotClick);
   $('zIn').addEventListener('click', () => zoomBy(1.25));
   $('zOut').addEventListener('click', () => zoomBy(0.8));
   $('zFit').addEventListener('click', () => { ui.zoom = ui.zoom === 'fit' ? null : 'fit'; sizeBoard(); });
   new ResizeObserver(() => sizeBoard()).observe($('boardScroll'));
+  addEventListener('resize', () => sizeBoard());
+  new ResizeObserver(() => sizeBoard()).observe(document.querySelector('header.top'));
+  addEventListener('orientationchange', () => setTimeout(sizeBoard, 250));
 
   let groundKey = null;
   function renderBoard() {
