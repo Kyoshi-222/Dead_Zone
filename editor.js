@@ -1,4 +1,4 @@
-/* Dead Zone — op editor v0.24.7
+/* Dead Zone — op editor v0.25.5
    Make ops the way the board game does: lay modular 4×4 city blocks side by side, rotate them so their
    roads meet in two-lane streets, then drop markers (start, exit, crates, keycards, stashes, survivors,
    breaches) and write the briefing. Uses the same op format as content.js;
@@ -470,7 +470,8 @@
   }
   function missionExtras(op, m) {
     const R = op.roster || {}, ex = R.exclude || [], req = R.require || [], saved = (op.objectives || []).filter(o => o.type === 'survivor').map(o => o.who || 'okafor');
-    let h = '<label class="chk"><input type="checkbox" data-f="rise"' + (op.deadRise === false ? '' : ' checked') + '> The dead rise <small>(a scavenger who dies gets up as a Fallen at the end of the next round, unless someone puts the body down)</small></label>';
+    let h = '<label>Street crowds <input type="number" min="0" max="20" data-f="crowds" value="' + (op.crowds || 0) + '"> <small>small groups of Hollow dropped on the roads at random each game (0 = none)</small></label>' +
+      '<label class="chk"><input type="checkbox" data-f="rise"' + (op.deadRise === false ? '' : ' checked') + '> The dead rise <small>(a scavenger who dies gets up as a Fallen at the end of the next round, unless someone puts the body down)</small></label>';
     if (m.bridges.length) h += '<label class="chk"><input type="checkbox" data-f="bgoal"' + (op.bridgeGoal ? ' checked' : '') + '> Lowering the bridge is an objective <small>(the EXIT stays shut until it has come down once)</small></label>';
     if (m.bridges.length) h += m.bridges.map((b, k) => '<label class="chk"><input type="checkbox" data-f="blow" data-k="' + k + '"' + (op.bridges && op.bridges[k] && op.bridges[k].lowered ? ' checked' : '') + '> Bridge' + (m.bridges.length > 1 ? ' ' + (k + 1) : '') + ' starts lowered</label>').join('');
     h += '<h3 class="lab">Who can come</h3><p class="hint">Click a name to cycle: allowed \u2192 required \u2192 left out. Survivors rescued on this op can\u2019t be picked.</p><div class="tools">' +
@@ -923,6 +924,7 @@
       case 'need': if (live) return; return change(o => { o.cratesNeeded = Math.max(0, Math.min(o.crates.length, Math.floor(+t.value || 0))); });
       case 'lose': return change(o => { o.loseOnAnyDeath = t.checked; });
       case 'rise': return change(o => { o.deadRise = t.checked; });
+      case 'crowds': if (live) return; return change(o => { const n = Math.max(0, Math.min(20, Math.floor(+t.value || 0))); if (n) o.crowds = n; else delete o.crowds; });
       case 'bgoal': return change(o => { o.bridgeGoal = t.checked; });
       case 'blow': return change(o => { o.bridges = o.bridges || []; o.bridges[+t.dataset.k] = { lowered: t.checked }; });
       case 'cspot': return change(o => { o.cars[ed.sel.idx].spot = t.value; }, true);

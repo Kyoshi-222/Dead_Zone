@@ -182,6 +182,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 #board.shake{animation:bshake .45s ease-out}
 @keyframes bshake{0%,100%{translate:0 0}15%{translate:-7px 4px}30%{translate:6px -5px}45%{translate:-5px -3px}60%{translate:4px 4px}80%{translate:-2px 1px}}
 .fx.blast{background:radial-gradient(circle,#ff7a2a55,transparent 70%)}
+.tok.ho.stuck{opacity:.45;filter:saturate(.4)}
 @keyframes herdbob{0%,100%{transform:translateY(0)}50%{transform:translateY(-2px)}}.herdbob{animation:herdbob .7s ease-in-out infinite}
 @keyframes flick{0%,100%{opacity:1}50%{opacity:.75}}.flick{animation:flick .5s infinite}
 .abtns button.primary small{color:#ffe0d8}
@@ -222,7 +223,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
     </div>
     <div class="actbar" id="actbar" aria-label="Actions"></div>
     <div class="dice" id="dice">Dice rolls show here.</div>
-    <details class="keybox" id="keybox" open><summary>Map key</summary><div class="mapkey" id="mapkey"></div></details>
+    <details class="keybox" id="keybox"><summary>Map Legend</summary><div class="mapkey" id="mapkey"></div></details>
   </section>
 
 <style>

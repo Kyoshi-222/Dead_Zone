@@ -1,4 +1,4 @@
-/* Dead Zone — rules engine v0.24.7
+/* Dead Zone — rules engine v0.25.5
    Pure game logic: no DOM. Game state is plain JSON; every change goes through
    DZ.apply(state, action) or DZ.hollowStep(state). Dice come from a seeded RNG stored
    in the state, so a saved state replays identically (undo can't be used to re-roll),
@@ -502,6 +502,7 @@
     if (onTrainBr) tips.push('A breach on the train spawns Hollow every round while the train is in.');
     const spN = (op.spawns || []).map(normSpawn).filter(p => inb(p.cell));
     const spAll = spN.filter(p => spawnWhere(map, id(p.cell)) === 'hall');
+    if (op.crowds) tips.push('The streets aren\u2019t empty: small groups of Hollow are already out on the roads, in different places every game.');
     if (spN.some(p => spawnWhere(map, id(p.cell)) === 'open')) tips.push('You\u2019re not alone out there: Hollow are already on the streets when the op begins.');
     const sp = spAll.map(p => p.cell), amb = spAll.filter(p => p.act).length;
     // keep the surprise: say the corridor isn't empty, not where or how many
@@ -520,7 +521,7 @@
     const mech = [];
     if (op.herd && op.herd.cell) {
       const hd = op.herd, tr = hd.trigger || {};
-      mech.push(hd.mode === 'board' ? 'A herd is already flowing through the streets. Guns do nothing to it; fire and blasts thin it. It hits you each time it moves on out of your zone.'
+      mech.push(hd.mode === 'board' ? 'A herd is already flowing through the streets. Guns do nothing to it; fire and blasts thin it. Stand in its path and it drags you in; inside, it tramples you every time it moves.'
         : 'A herd is coming' + (tr.bridge ? ' once the bridge comes down' : tr.crate != null ? ' once crate #' + (tr.crate + 1) + ' is taken' : tr.obj != null ? ' once ' + (OBJ_NAMES[((op.objectives || [])[tr.obj] || {}).type] || 'an objective') + ' ' + (tr.obj + 1) + ' is taken' : ' in round ' + (tr.round || 3)) + '. Arrows on the board show where, 2 rounds before. Guns do nothing to it; fire and blasts thin it.');
     }
     if (op.bridgeGoal) mech.push('Lowering the bridge is an objective: the EXIT stays shut until it has come down once.');
@@ -618,6 +619,22 @@
     // Spawn points fire once. In a corridor: when a door into it first opens. In a room: when its building opens
     // (instead of that room's random draw). In the open, or anywhere already open at the start: on the board from turn one.
     s.spawns = (op.spawns || []).map(normSpawn).map(p => ({ cell: cid(p.cell), act: p.act, mix: p.mix, used: false, where: spawnWhere(s.map, cid(p.cell)) }));
+    // Street crowds: small groups of Hollow scattered on the roads at random each game, so the streets feel
+    // lived in. Never within 3 zones of the start, nor on the EXIT, a crate or an objective.
+    if (op.crowds) {
+      const keep = [cid(op.start), cid(op.exit)].concat((op.crates || []).map(cid), (op.objectives || []).map(o => cid(o.cell)));
+      const st = cid(op.start), W = s.map.w;
+      const far = c => Math.abs(Math.floor(c / W) - Math.floor(st / W)) + Math.abs(c % W - st % W) >= 4;
+      const pool = s.map.cells.map((x, i) => i).filter(i => { const x = s.map.cells[i]; return x.t === 'street' && x.f !== 'hall' && x.f !== 'platform' && !keep.includes(i) && far(i) && !(op.breaches || []).some(b => cid(b.cell) === i); });
+      const n = Math.min(pool.length, op.crowds);
+      for (let k = 0; k < n; k++) {
+        const c = pool.splice(Math.floor(rnd(s) * pool.length), 1)[0];
+        const size = 1 + Math.floor(rnd(s) * 2) + (rnd(s) < 0.2 ? 1 : 0), mix = { shambler: size };
+        if (rnd(s) < 0.18) { mix.shambler = Math.max(0, size - 1); mix.sprinter = 1; }
+        if (!mix.shambler) delete mix.shambler;
+        s.spawns.push({ cell: c, mix, used: false, where: 'open', crowd: true });
+      }
+    }
     // Extra objectives: keycards (unlock a building), stashes (bonus gear), survivors (rescue: they join the squad).
     s.objs = (op.objectives || []).map((o, i) => {
       const x = { i, type: o.type, cell: cid(o.cell), done: false, name: o.name || OBJ_NAMES[o.type] || 'objective' };
@@ -682,7 +699,11 @@
     // Spawn points in the open, or in a corridor/building the squad starts in: their Hollow are already here.
     const early = s.spawns.filter(p => p.where === 'open' || (p.where === 'hall' && s.map.halls[s.map.cells[p.cell].hn] && s.map.halls[s.map.cells[p.cell].hn].opened) ||
       (p.where === 'room' && s.map.buildings[s.map.cells[p.cell].b].opened));
-    if (early.length) { log(s, 'The Hollow are already here.', 'warn'); early.forEach(p => fireSpawn(s, p, false)); s.fx = []; }
+    if (early.length) {
+      log(s, 'The Hollow are already here.', 'warn');
+      early.forEach(p => fireSpawn(s, p, false));
+      s.fx = [];
+    }
     log(s, roundMsg(s), 'round');
     return s;
   }
@@ -827,6 +848,8 @@
   function hollowAct(s, h) {
     if (s.phase === 'lost') return;
     if (!s.hollows.includes(h)) return;
+    // caught up in the herd: stuck in the crush, no actions until it has gone past
+    if (h.type !== 'fallen' && s.herd && s.herd.state === 'moving' && herdZones(s).includes(h.cell)) return;
     if (h.type === 'fallen') { fallenAct(s, h); hollowBurn(s, h); return; }
     const here = scavIn(s, h.cell).filter(x => x.boat == null);
     if (here.length) {
@@ -1770,19 +1793,33 @@
     H.steps++;
     if (H.trail.length > H.hp + 6) H.trail.length = H.hp + 6;
     H.moved = (H.moved || 0) + 1;
-    if (sim) { before.forEach(z => { sim[z] = (sim[z] || 0) + 1; }); return; }
-    // everyone already inside takes a hit; the head arriving doesn't
+    if (sim) {
+      // inside it: trampled each move; standing where its front arrives: dragged in (1 wound)
+      before.forEach(z => { sim[z] = (sim[z] || 0) + 1; });
+      herdZones(s).filter(z => !before.includes(z)).forEach(z => { sim[z] = (sim[z] || 0) + 1; });
+      return;
+    }
+    // everyone already inside takes a hit
     s.scav.filter(x => !x.dead && !x.escaped && x.boat == null && before.includes(x.cell)).forEach(x => {
       log(s, 'The herd tramples ' + x.name + '.', 'hurt');
       wound(s, x, true, { herd: true });
     });
     const after = herdZones(s);
+    // anyone standing where its front arrives is dragged in: pulled back into the herd behind the front
+    // (a zone it already covered, next to theirs) and hurt by the pull. From there it tramples them as it goes.
+    after.filter(z => !before.includes(z)).forEach(z => {
+      s.scav.filter(x => !x.dead && !x.escaped && x.boat == null && x.cell === z).forEach(x => {
+        const into = neighbors(s, z).filter(n => before.includes(n) && after.includes(n) && edgePass(s, z, n));
+        if (into.length) { x.cell = into[0]; log(s, 'The herd drags ' + x.name + ' in!', 'hurt'); s.fx.push({ kind: 'wound', cell: x.cell }); }
+        else log(s, 'The herd slams into ' + x.name + '!', 'hurt');
+        x.brace = null;
+        wound(s, x, true, { herd: true });
+      });
+    });
     // the zones its tail just left: stragglers and anyone it drops fall out here, behind it
     const left = before.filter(z => !after.includes(z));
     if (left.length) H.lastLeft = left;
-    // Hollow in its path are swept up into it
-    const swept = s.hollows.filter(h => after.includes(h.cell) && h.type !== 'fallen');
-    if (swept.length) s.hollows = s.hollows.filter(h => !swept.includes(h));
+    // Hollow it flows over are caught up in it: they can't do anything until it has passed, then they're back
     // burning zones it flows into: 1 each, once a phase
     after.forEach(z => { if (s.fires && s.fires[z] && !H.burnt[z]) { H.burnt[z] = true; herdHurt(s, 1, null); } });
     if (H.state !== 'moving') return;

@@ -1,4 +1,4 @@
-/* Dead Zone — content pack v0.24.7
+/* Dead Zone — content pack v0.25.5
    Everything the rules engine plays with lives here as plain data.
    To reskin or expand the game, edit or replace this file: new gear, enemy types,
    perks, scavengers, map blocks and ops need no engine changes unless they bring a
@@ -6,7 +6,7 @@
 (function (g) {
   const C = {};
 
-  C.meta = { name: 'Dead Zone', version: '0.24.7' };
+  C.meta = { name: 'Dead Zone', version: '0.25.5' };
 
   /* Heat: one track per scavenger. Kills and objectives raise it; each tier unlocks
      something, and the hottest living scavenger sets how hard the surges hit. */
@@ -636,7 +636,7 @@
         'You start inside, in Recovery. Halls are open floor: long sight lines, no searching. Every room off them is sealed.',
         'The Cold Store is only reachable through the Morgue. The keycard is in Security, off the lobby.',
         'Two ways out of the hospital: the lobby doors onto the north street, or the ambulance door onto the middle street.',
-        'Main street wraps around both buildings. Its breaches feed the middle street you have to cross.',
+        'Main street wraps around both buildings. Its breaches feed the middle street you have to cross, and it\u2019s never empty: small groups of Hollow are already out on it, in different places every game.',
         'The fire station\u2019s front door is on the middle street, its back door on the south street. The Engine Bay opens off its inside hall.',
         'Bonus: Dr. Okafor is hiding in the Operating Room, and the Gear Room has a chainsaw and an axe.',
         'Taking the serum trips the alarm: a breach opens at the east end of the north street.'
@@ -650,6 +650,7 @@
       ],
       breaches: [{ cell: [0, 0], active: true }, { cell: [11, 11], active: true }, { cell: [6, 0], active: true, note: 'Stairwell' },
         { cell: [0, 11], active: false, activateOnCrate: 0 }],
+      crowds: 8,
       loseOnAnyDeath: false
     }, C.cutMap(TTB)),
     {
@@ -730,7 +731,7 @@
       brief: 'A herd has your apartment block surrounded, flowing round and round the ring road. Both ways out are blocked: a barricade and a parked car on the north road, the same on the west road. Grab the supplies from the Bar and the Warehouse, then get out north. Open a road and the herd will take it too.',
       tips: [
         'The herd circles the block clockwise, 2 zones per Hollow phase. Guns do nothing to it. Fire and blasts take it apart: 1 per burning zone, 2 where a car goes up.',
-        'It hits you every time it moves on out of your zone, and wading in, through or out of it costs 2 actions. Read the numbers on the board: they show the hits coming next Hollow phase.',
+        'Don\u2019t stand in its way: its front drags you in (1 wound), then it tramples you every time it moves while you\u2019re inside. Wading in, through or out of it costs 2 actions. A red HERD badge over a scavenger shows the hits coming next Hollow phase. Hollow it flows over are stuck in the crush until it passes, then they\u2019re back.',
         'At a corner it turns toward a scavenger it sees within 3 zones down a road, or toward big Racket. Left alone, it goes straight. It only turns because the barricades and the cars stop it going straight out.',
         'To open a road, burn its barricade (Molotov) and push its car aside: two scavengers braced on the ring side push it out into the side road. Open the west road and go quiet, and the herd flows out west and is gone.',
         'Open doors are a risk: when the herd passes an open door with people seen or heard inside, some peel off into the building.',

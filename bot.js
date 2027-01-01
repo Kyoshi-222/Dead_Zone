@@ -1,4 +1,4 @@
-/* Dead Zone — bots v0.24.7
+/* Dead Zone — bots v0.25.5
    Simple, readable bots for watching the flow of an op and for testing ops in bulk.
    A bot never cheats: it only uses DZ.options() and the same actions a player can take, and it says why it
    did each thing. It plays sensibly but simply — it grabs objectives, fights what's in reach, heals, keeps

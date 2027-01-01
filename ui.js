@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.24.7
+/* Dead Zone — UI v0.25.5
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -66,6 +66,7 @@
     const before = JSON.stringify(S);
     const err = D.apply(S, a);
     if (err) { toast(err); return false; }
+    hideCombat();
     undo.push(before); if (undo.length > 80) undo.shift();
     if (a.type !== 'swap') ui.slot = null;
     ui.mode = null;
@@ -77,6 +78,7 @@
   function doUndo() {
     if (ui.busy || !undo.length || ui.preview) return;
     S = JSON.parse(undo.pop());
+    hideCombat();
     ui.rollId = S.lastRoll && S.lastRoll.id;
     ui.mode = null; ui.slot = null; ui.handoff = handoffKey();
     closeModal(); save(); render(); flow();
@@ -111,6 +113,7 @@
     const before = JSON.stringify(S);
     const err = DZ_BOT.step(S, mv);
     if (err) { ui.botPaused = true; toast('The bot got stuck: ' + err + ' Paused.'); render(); return; }
+    hideCombat();
     S.log.push({ r: S.round, m: '\u25B8 ' + line, k: 'bot' });
     ui.botWhy = line;
     undo.push(before); if (undo.length > 80) undo.shift();
@@ -387,6 +390,7 @@
 
   function renderTokens() {
     const { w, h } = S.map, cw = 100 / w, ch = 100 / h;
+    const stuck = new Set(S.herd && S.herd.state === 'moving' ? D.herdBody(S).zones : []);
     const want = new Map(), byCell = {};
     const slot = c => (byCell[c] = byCell[c] || { s: [], h: [] });
     S.scav.forEach(x => { if (!x.dead && !x.escaped) slot(x.cell).s.push(x); });
@@ -455,6 +459,8 @@
       e.style.left = v.l + '%'; e.style.top = v.t + '%';
       e.style.width = v.s * cw + '%'; e.style.height = v.s * ch + '%';
       if (v.kind === 'ho') {
+        const st = stuck.has(v.cell) && v.g.type !== 'fallen';
+        e.classList.toggle('stuck', st); e.title = C.hollows[v.g.type].name + (st ? ' \u2014 stuck in the herd until it passes' : '');
         e.classList.toggle('onrail', !!v.rail); for (let k = 0; k < 6; k++) e.classList.toggle('tk' + k, !!v.rail && v.tk === k);
         const sig = v.g.type + v.g.n + '/' + v.g.hp;
         if (e.dataset.sig !== sig) {
@@ -1010,7 +1016,7 @@
 
   function showCombat(R) {
     // let a car explosion play before the readout covers it
-    if (R.object === 'car' && /BOOM/.test(R.result || '') && !R.shown) { R.shown = true; return setTimeout(() => showCombat(R), 900); }
+    if (R.object === 'car' && /BOOM/.test(R.result || '') && !R.shown) { R.shown = true; clearTimeout(showCombat.d); showCombat.d = setTimeout(() => showCombat(R), 900); return; }
     const T = combatText(R), { w, h } = S.map, to = cellXY(R.to), fr = cellXY(R.from), U = DZ_ART.U;
     // tracer / slash on the map
     const g = $('gFx');
@@ -1028,10 +1034,14 @@
     $('board').appendChild(f); setTimeout(() => f.remove(), 1500);
     // readout card
     let c = $('combat');
-    if (!c) { c = document.createElement('div'); c.id = 'combat'; c.className = 'combat'; c.addEventListener('click', () => c.classList.remove('show')); $('board').appendChild(c); }
+    if (!c) { c = document.createElement('div'); c.id = 'combat'; c.className = 'combat'; c.addEventListener('click', () => hideCombat());
+      // hovering holds it open; moving off restarts a short read timer
+      c.addEventListener('mouseenter', () => clearTimeout(showCombat.h));
+      c.addEventListener('mouseleave', () => { if (c.classList.contains('show')) { clearTimeout(showCombat.h); showCombat.h = setTimeout(hideCombat, 2500); } });
+      $('board').appendChild(c); }
     c.className = 'combat ' + T.tone;
     c.innerHTML = '<div class="h">' + esc(T.head) + '</div><div class="t">' + esc(T.title) + '</div>' + (R.rolls ? '<div class="dd">' + diceHtml(R, ' spin') + '</div>' : '') +
-      '<ul>' + T.lines.map(l => '<li>' + esc(l) + '</li>').join('') + '</ul><div class="h" style="margin-top:6px">Click to close</div>';
+      '<ul>' + T.lines.map(l => '<li>' + esc(l) + '</li>').join('') + '</ul><div class="h" style="margin-top:6px">Closes on its own \u00b7 click to close now</div>';
     const left = Math.min(78, Math.max(22, (to.c + 0.5) * 100 / w));
     c.style.left = left + '%';
     if (to.r >= h / 2) { c.style.top = 'auto'; c.style.bottom = (100 - to.r * 100 / h + 1) + '%'; } else { c.style.bottom = 'auto'; c.style.top = ((to.r + 1) * 100 / h + 1) + '%'; }
@@ -1045,7 +1055,13 @@
     }, 60);
     spins.forEach(d => d.classList.add('rolling'));
     setTimeout(() => spins.forEach(d => d.classList.remove('rolling')), 480);
-    clearTimeout(showCombat.h); showCombat.h = setTimeout(() => c.classList.remove('show'), 5200);
+    // reading time: a base plus a bit per line, so short results go quickly and long ones stay long enough
+    clearTimeout(showCombat.h); showCombat.h = setTimeout(hideCombat, Math.min(11000, 4500 + 1100 * T.lines.length));
+  }
+  // take the readout down: on a timer, on click, or as soon as the next action happens
+  function hideCombat() {
+    clearTimeout(showCombat.h); clearTimeout(showCombat.d);
+    const c = $('combat'); if (c) c.classList.remove('show');
   }
 
   function renderKey() {
@@ -1255,13 +1271,13 @@
       '<li><b>Pushing</b>: brace against a car (1 action) on the side away from where it should go. A push takes 1 action from each braced pusher, whoever\u2019s turn it is; actions left when you end your activation braced stay usable for pushing. A third pusher moves it 2 spots. Not with Hollow in your zone. Letting go is free.</li>' +
       '<li><b>Gas</b>: suck gas from a car (1 action) and you spit a wick: your zone and the next 2 you enter get gas. A gas can holds 2 (fill 1 action per gas; pour a 3-zone trail from a can in hand). Any gunshot, a Molotov or a car\u2019s blast lights the whole trail, and trails that touch burn as one. Fire kills every Hollow in the zone, wounds scavengers 2 (on the spot and on entering), burns barricades and lights cars. It burns through the next Hollow phase. A dropped can with gas blows when shot.</li>' +
       '<li><b>The Fallen</b>: a dead scavenger rises at the end of the round after they fell, unless someone puts the body down (1 action). A Fallen has 2 HP, hunts the nearest scavenger by path and keeps a trace of who they were. Kill it to get their gear back. Bodies that burn never rise.</li>' +
-      '<li><b>The Herd</b>: a river of Hollow on the roads, 2 lanes wide. Warning arrows show where it comes in 2 rounds early. It hits you each time it moves on out of your zone; moving in, through or out of it costs 2 actions. Guns do nothing: only fire and blasts thin it. Block a lane and it squeezes past; block the road and it turns or batters through. Dashed zones show where it flows next Hollow phase, and a red HERD \u2212N badge over your scavengers shows the hits they\u2019ll take.</li>' +
+      '<li><b>The Herd</b>: a river of Hollow on the roads, 2 lanes wide. Warning arrows show where it comes in 2 rounds early. Stand in its path and its front drags you in (1 wound); inside, it tramples you every time it moves. Moving in, through or out of it costs 2 actions. Hollow it flows over are stuck in the crush and can\u2019t act until it has passed. Guns do nothing: only fire and blasts thin it. Block a lane and it squeezes past; block the road and it turns or batters through. Dashed zones show where it flows next Hollow phase, and a red HERD \u2212N badge over your scavengers shows the hits they\u2019ll take.</li>' +
       '<li><b>Locksmith</b> (key to the city): picks a padlocked building in 3 actions, works terminals and sabotages cars for 1.</li>' +
       '<li><b>Terminals</b> (once a round each): a train terminal can hold, call or send off a train; a bridge terminal lowers the bridge over 2 rounds or raises it (whatever is on it falls). Bridge terminals need the <b>generator</b> running: 1 gas from a can = 3 rounds of power, and it makes 1 Racket a round.</li>' +
       '<li><b>Boats</b> seat 2 and need both seats filled to row: 1 zone per action, from either rower. You get in and out only at a dock (1 action). The boat stays wherever it was left: it only comes back if two people row it back. Hollow can\u2019t enter water.</li></ul>' +
       '<h3>Combat</h3><p>Roll the weapon\u2019s dice; each die at or above its number is a hit. Any hit kills a Shambler or Sprinter. <b>Brutes</b> die to one hit of damage 2+; smaller hits chip their 4 HP instead. The <b>Behemoth</b> dies to one hit of damage 3+ or fire; otherwise each hit chips its 6 HP by the weapon\u2019s damage. Both <b>heal back to full at the end of every round</b>, so chip damage only counts if the squad finishes the job that round. Melee hits go where they do the most good. Ranged hits follow the <b>hit order</b>: Shamblers first, then Brutes and the Behemoth, then Sprinters. While aiming, each target zone shows how many hits it will take. Shoot into a zone with other scavengers and every miss wounds one of them. Two identical dual weapons in hand roll double dice.</p>' +
       '<h3>Glossary</h3><dl class="gloss">' + gl.map(([a, b]) => '<dt>' + a + '</dt><dd>' + b + '</dd>').join('') + '</dl>' +
-      '<h3>Reading the board</h3><p>Rooftops are sealed buildings; once a door is opened you see the rooms inside. Dashed lines are zone borders. The lit areas follow your scavengers. Hollow of one type in a zone stack into one figure with a count. The map key under the board names everything.</p><h3>Controls</h3><p>Click zones to move, glowing doors to open, red zones to shoot. Click inventory slots to swap. Keys: <b>E</b> end activation, <b>S</b> scavenge, <b>U</b> undo, <b>Esc</b> cancel. Undo restores the dice too, so redoing an attack rolls the same result.</p>' +
+      '<h3>Reading the board</h3><p>Rooftops are sealed buildings; once a door is opened you see the rooms inside. Dashed lines are zone borders. The lit areas follow your scavengers. Hollow of one type in a zone stack into one figure with a count. The Map Legend under the board names everything (click it to open).</p><h3>Controls</h3><p>Click zones to move, glowing doors to open, red zones to shoot. Click inventory slots to swap. Keys: <b>E</b> end activation, <b>S</b> scavenge, <b>U</b> undo, <b>Esc</b> cancel. Undo restores the dice too, so redoing an attack rolls the same result.</p>' +
       '<p class="hint">Dead Zone v' + C.meta.version + ' \u00b7 rules engine, content pack and UI are separate files, so new ops, gear, enemies and themes are data changes.</p>' +
       '<div class="btns"><button class="primary" data-m="back">Got it</button></div>',
       { back: () => (ui.preview ? showSetup() : (S.queue.length ? showChoice() : closeModal())) });
@@ -1364,9 +1380,9 @@
   $('actbar').addEventListener('mouseover', e => { const b = e.target.closest('[data-hl]'); showHl(b ? b.dataset.hl.split(',').map(Number) : null); });
   $('actbar').addEventListener('mouseleave', () => showHl(null));
 
-  // the map key remembers whether it was hidden
-  try { if (localStorage.getItem('deadzone.keyhidden') === '1') $('keybox').open = false; } catch (e) {}
-  $('keybox').addEventListener('toggle', () => { try { localStorage.setItem('deadzone.keyhidden', $('keybox').open ? '0' : '1'); } catch (e) {} });
+  // the map legend starts minimized, and remembers if you open it
+  try { if (localStorage.getItem('deadzone.legendopen') === '1') $('keybox').open = true; } catch (e) {}
+  $('keybox').addEventListener('toggle', () => { try { localStorage.setItem('deadzone.legendopen', $('keybox').open ? '1' : '0'); } catch (e) {} });
   $('bUndo').addEventListener('click', doUndo);
   $('bRules').addEventListener('click', showRules);
   $('bNew').addEventListener('click', showSetup);
