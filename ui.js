@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.19.0
+/* Dead Zone — UI v0.24.7
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -8,7 +8,7 @@
   const PCOL = ['#f0c75e', '#5ec8d8', '#f08a6c', '#a98bf0'];
   const FLOORS = ['#5b4635', '#4a3e4b', '#3d4a43', '#5c4a30', '#4b4038', '#3c4553', '#57403e', '#47503a', '#50463a'];
   const SLOTNAME = { h0: 'Left hand', h1: 'Right hand', p0: 'Pack 1', p1: 'Pack 2', p2: 'Pack 3' };
-  const HORDER = ['behemoth', 'brute', 'sprinter', 'shambler'];
+  const HORDER = ['fallen', 'behemoth', 'brute', 'sprinter', 'shambler'];
   const wait = ms => new Promise(r => setTimeout(r, ms));
 
   let S = null, undo = [];
@@ -84,12 +84,114 @@
 
   function handoffKey() { return S.round + ':' + D.currentPlayer(S); }
 
+  /* ---------- bots: watch the squad play itself ---------- */
+  // A player marked as a bot plays its scavengers on a timer. Pause any time, step one action at a time,
+  // change the speed, or take over (every player becomes human again).
+  const BOT_SPEED = { slow: 1300, normal: 650, fast: 160 };
+  const botPlayer = i => !!(S && S.players[i] && S.players[i].bot);
+  const anyBots = () => !!(S && S.players.some(p => p.bot));
+  function botsTurn() {
+    if (!S || ui.preview || S.phase === 'won' || S.phase === 'lost') return false;
+    if (S.queue.length) { const sc = D.getScav(S, S.queue[0].sid); return !!sc && botPlayer(sc.owner); }
+    return S.phase === 'players' && botPlayer(D.currentPlayer(S));
+  }
+  function botSchedule(now) {
+    clearTimeout(ui.botT);
+    if (!botsTurn() || ui.busy || (ui.botPaused && !now)) return;
+    ui.botT = setTimeout(botTick, now ? 0 : BOT_SPEED[ui.botSpeed || 'normal']);
+  }
+  function botTick() {
+    if (!botsTurn() || ui.busy) return;
+    if ($('modal').classList.contains('show') && !ui.botModalOk) return;
+    const mv = DZ_BOT.next(S);
+    if (!mv) return;
+    if (mv.hollows) return flow();
+    const sc = D.getScav(S, mv.sid);
+    const line = mv.choice ? mv.why : (sc ? sc.name + ' ' : '') + mv.why;
+    const before = JSON.stringify(S);
+    const err = DZ_BOT.step(S, mv);
+    if (err) { ui.botPaused = true; toast('The bot got stuck: ' + err + ' Paused.'); render(); return; }
+    S.log.push({ r: S.round, m: '\u25B8 ' + line, k: 'bot' });
+    ui.botWhy = line;
+    undo.push(before); if (undo.length > 80) undo.shift();
+    if (sc && !sc.dead && !sc.escaped) ui.sel = sc.id;
+    ui.mode = null; ui.slot = null;
+    save(); render(); fx();
+    if (S.lastRoll && S.lastRoll.id && S.lastRoll.id !== ui.rollId) { ui.rollId = S.lastRoll.id; showCombat(S.lastRoll); }
+    flow();
+  }
+  function botBar() {
+    if (!anyBots()) return '';
+    const sp = ui.botSpeed || 'normal';
+    return '<span class="botbar"><button data-bot="pause" title="' + (ui.botPaused ? 'Let the bots play' : 'Pause the bots') + '">' + (ui.botPaused ? '\u25B6 Play' : '\u23F8 Pause') + '</button>' +
+      '<button data-bot="step" title="One bot action"' + (ui.botPaused ? '' : ' disabled') + '>Step</button>' +
+      ['slow', 'normal', 'fast'].map(k => '<button data-bot="speed" data-v="' + k + '" class="' + (sp === k ? 'on' : '') + '">' + k[0].toUpperCase() + k.slice(1) + '</button>').join('') +
+      '<button data-bot="take" title="Every player becomes human again">Take over</button></span>';
+  }
+  function onBotClick(e) {
+    const b = e.target.closest('[data-bot]');
+    if (!b) return;
+    const k = b.dataset.bot;
+    if (k === 'pause') { ui.botPaused = !ui.botPaused; render(); if (!ui.botPaused) { if (S.phase === 'hollows') flow(); else botSchedule(); } }
+    else if (k === 'step') { if (S.phase === 'hollows') runHollows(); else botSchedule(true); }
+    else if (k === 'speed') { ui.botSpeed = b.dataset.v; render(); botSchedule(); }
+    else if (k === 'take') { S.players.forEach(p => { p.bot = false; }); ui.botPaused = false; clearTimeout(ui.botT); save(); ui.handoff = handoffKey(); render(); flow(); toast('You have the squad.'); }
+  }
+
+  /* ---------- bot test runs: play the op many times and report ---------- */
+  function showBotTest(cfgIn, back, forceOp) {
+    const cfg = cfgIn || ui.cfg, opData = forceOp || resolveOp(cfg.op);
+    const picks = ALLCH().filter(r => r.id in cfg.picks).map(r => ({ id: r.id, owner: 0 }));
+    if (!picks.length) return toast('Pick at least one scavenger first.');
+    const run = n => {
+      openModal('<h2>Bot test: ' + esc(opData.name) + '</h2><p>Playing ' + n + ' games with bots at ' + esc(C.surgeDecks[cfg.difficulty || 'standard'].name) + '\u2026</p><div class="bt-prog"><i id="btp" style="width:0%"></i></div><p class="hint" id="btn">0 / ' + n + '</p>', {});
+      DZ_BOT.batch({ op: opData.id, opData: C.ops.includes(opData) ? null : opData, players: [{ name: 'Bot' }], picks, difficulty: cfg.difficulty || 'standard', kit: cfg.kit !== false, seed: (Math.random() * 1e9) >>> 0 }, n,
+        (i, t) => { const p = $('btp'), q = $('btn'); if (p) p.style.width = (i * 100 / t) + '%'; if (q) q.textContent = i + ' / ' + t; },
+        R => showBotReport(R, cfg, opData, run, back));
+    };
+    openModal('<h2>Bot test: ' + esc(opData.name) + '</h2><p>Bots play this op over and over with your squad (' + picks.map(p => esc(ALLCH().find(r => r.id === p.id).name)).join(', ') +
+      '), difficulty and starting gear. Use it to see how hard an op is and where it goes wrong.</p><p class="hint">The bots play sensibly but simply: they stick together, grab objectives, fight what\u2019s in reach, heal, push cars out of their way, row the boat and burn barricades. They don\u2019t plan tricks like gas wicks, car bombs or the bridge job, so a good player should do better than they do.</p>' +
+      '<div class="btns"><button class="primary" data-m="n" data-v="20">Play 20 games</button><button data-m="n" data-v="50">50 games</button><button data-m="n" data-v="100">100 games</button><button data-m="back">Back</button></div>',
+      { n: v => run(+v), back: () => back ? back() : closeModal() });
+  }
+  function showBotReport(R, cfg, opData, run, back) {
+    const pct = n => Math.round(n * 100 / Math.max(1, R.games)) + '%', f1 = n => n.toFixed(1);
+    const deaths = Object.keys(R.deathBy).sort((a, b) => R.deathBy[b] - R.deathBy[a]);
+    const verdict = R.wins / R.games >= 0.8 ? 'Easy for bots.' : R.wins / R.games >= 0.45 ? 'A fair fight.' : R.wins / R.games >= 0.15 ? 'Hard: the bots lose more than they win.' : 'Brutal for bots. A good player should still beat it more often than they do.';
+    openModal('<h2>Bot test: ' + esc(opData.name) + '</h2><p><b>' + esc(verdict) + '</b> ' + R.games + ' games at ' + esc(C.surgeDecks[cfg.difficulty || 'standard'].name) + '.</p>' +
+      '<div class="bt-grid">' +
+      '<div><b>' + pct(R.wins) + '</b><small>won (' + R.wins + ')</small></div>' +
+      '<div><b>' + pct(R.fullEscape) + '</b><small>everyone got out</small></div>' +
+      '<div><b>' + f1(R.avgRounds) + '</b><small>rounds on average</small></div>' +
+      '<div><b>' + f1(R.avgEscaped) + ' / ' + f1(R.avgSize) + '</b><small>escaped per game</small></div>' +
+      '<div><b>' + f1(R.avgCrates) + ' / ' + R.cratesNeeded + '</b><small>crates taken</small></div>' +
+      (R.bonusN ? '<div><b>' + f1(R.avgBonus) + ' / ' + R.bonusN + '</b><small>bonus objectives</small></div>' : '') +
+      '</div>' +
+      (R.stalled ? '<p class="hint">' + R.stalled + ' game' + (R.stalled > 1 ? 's' : '') + ' ran past 40 rounds without ending: the bots couldn\u2019t find a way through. That usually means something needs a trick they don\u2019t know.</p>' : '') +
+      (deaths.length ? '<h3>Who died most</h3><p>' + deaths.map(n => esc(n) + ' ' + pct(R.deathBy[n])).join(' \u00b7 ') + '</p>' : '<h3>Deaths</h3><p>Nobody died.</p>') +
+      (R.worst.length ? '<h3>How some losses ended</h3>' + R.worst.map(w => '<details class="bt-run"><summary>' + (w.stalled ? 'Stalled' : 'Lost') + ' in round ' + w.rounds + ', ' + w.crates + ' crate' + (w.crates === 1 ? '' : 's') + ' taken</summary><ul>' + w.last.map(l => '<li>' + esc(l) + '</li>').join('') + '</ul><button data-m="watch" data-v="' + w.seed + '">Watch this game</button></details>').join('') : '') +
+      '<div class="btns"><button class="primary" data-m="again">Run again</button><button data-m="watchnew">Watch a game</button><button data-m="back">Back</button></div>',
+      { again: () => run(R.games), back: () => back ? back() : closeModal(), watch: v => watchBots(cfg, +v, opData), watchnew: () => watchBots(cfg, null, opData) });
+  }
+  // Start a game with every player as a bot (optionally replaying one seed from a test run).
+  function watchBots(cfg, seed, forceOp) {
+    const opData = forceOp || resolveOp(cfg.op);
+    const picks = ALLCH().filter(r => r.id in cfg.picks).map(r => ({ id: r.id, owner: 0 }));
+    S = D.newGame({ op: opData.id, opData: C.ops.includes(opData) ? null : opData, players: [{ name: 'Bot', bot: true }], picks, difficulty: cfg.difficulty || 'standard', kit: cfg.kit !== false, seed: seed != null ? seed : (Math.random() * 4294967295) >>> 0 });
+    ui.preview = false; undo = []; ui.sel = null; ui.mode = null; ui.slot = null; ui.handoff = handoffKey(); ui.botPaused = false; ui.botWhy = '';
+    closeModal(); save();
+    if (location.hash === '#editor') location.hash = '';
+    setTimeout(() => { render(); flow(); }, 0);
+  }
+
   function flow() {
     if (!S || ui.preview) return;
+    clearTimeout(ui.botT);
     if (S.phase === 'won' || S.phase === 'lost') { render(); return showOver(); }
-    if (S.queue.length) return showChoice();
-    if (S.phase === 'hollows') return runHollows();
+    if (S.queue.length) { if (botsTurn()) { render(); return botSchedule(); } return showChoice(); }
+    if (S.phase === 'hollows') { if (anyBots() && ui.botPaused && botPlayer(0) && S.players.every(p => p.bot)) { render(); return; } return runHollows(); }
     const cp = D.currentPlayer(S);
+    if (botPlayer(cp)) { ui.handoff = handoffKey(); autoSelect(); render(); return botSchedule(); }
     if (S.players.length > 1 && ui.handoff !== handoffKey()) { ui.handoff = handoffKey(); return showHandoff(cp); }
     autoSelect();
     render();
@@ -110,11 +212,12 @@
     closeModal();
     banner('The Hollow move\u2026');
     render();
-    await wait(700);
+    const k = anyBots() ? { slow: 1.3, normal: 1, fast: 0.3 }[ui.botSpeed || 'normal'] : 1;
+    await wait(700 * k);
     while (S.phase === 'hollows') {
       const step = D.hollowStep(S);
       render(); fx();
-      await wait(step && step.startsWith('spawn') ? 650 : 520);
+      await wait((step && step.startsWith('spawn') ? 650 : 520) * k);
     }
     banner(null);
     ui.busy = false;
@@ -141,6 +244,7 @@
     sc.scrollTo({ left: x - sc.clientWidth / 2, top: y - sc.clientHeight / 2, behavior: smooth ? 'smooth' : 'auto' });
   }
   function zoomBy(f) { const b = $('board'); const cur = (b.clientWidth - 16) / S.map.w; ui.zoom = Math.max(24, Math.min(140, cur * f)); sizeBoard(); const sc = selScav(); if (sc) scrollToCell(sc.cell); }
+  $('turn').addEventListener('click', onBotClick);
   $('zIn').addEventListener('click', () => zoomBy(1.25));
   $('zOut').addEventListener('click', () => zoomBy(0.8));
   $('zFit').addEventListener('click', () => { ui.zoom = ui.zoom === 'fit' ? null : 'fit'; sizeBoard(); });
@@ -155,7 +259,7 @@
       map.dataset.wh = w + 'x' + h; groundKey = null;
     }
     sizeBoard();
-    const key = JSON.stringify([S.opId, Object.values(S.map.buildings).map(b => [b.opened, b.locked]), Object.values(S.map.doors).map(d => d.open), S.map.cells.map(c => c.looted ? 1 : 0).join(''), (S.trains || []).map(t => t.here), (S.crates || []).map(c => c.taken), (S.objs || []).map(o => o.done)]);
+    const key = JSON.stringify([S.opId, Object.values(S.map.buildings).map(b => [b.opened, b.locked]), Object.values(S.map.doors).map(d => d.open), S.map.cells.map(c => c.looted ? 1 : 0).join(''), (S.trains || []).map(t => t.here), (S.crates || []).map(c => c.taken), (S.objs || []).map(o => o.done), (S.bridges || []).map(b => b.lowered)]);
     if (key !== groundKey) { $('gGround').innerHTML = A.ground(S); $('gWalls').innerHTML = A.walls(S); groundKey = key; }
     renderTrain();
     $('gLight').innerHTML = A.light(S);
@@ -205,7 +309,7 @@
     const H = C.hollows;
     if (P.barricade) return 'The Molotov sets the barricade alight and it collapses. The way is open.';
     if (P.lure) return 'It rings here until the round ends. Hollow that can\u2019t see a scavenger head for the loudest zone.';
-    if (P.fire) return 'Fire burns everything here: ' + P.order.map(o => H[o.type].name).join(', ') + '.';
+    if (P.fire) return 'Fire burns everything here' + (P.order.length ? ': ' + P.order.map(o => H[o.type].name).join(', ') : '') + '.' + (P.friends.length ? ' It burns ' + P.friends.join(', ') + ' too (2 wounds)!' : '');
     const parts = P.order.map(o => H[o.type].name + (o.max > 1 ? ' (' + o.hp + ' HP, ' + o.hits + ' hit' + (o.hits > 1 ? 's' : '') + ')' : ''));
     return 'Hits land in this order: ' + parts.join(' \u2192 ') + '. About ' + P.total + ' hit' + (P.total > 1 ? 's' : '') + ' to clear the zone' + (P.order.some(o => o.max > 1) ? ' this round (big ones heal at round end)' : '') + '.' + (P.friends.length ? ' Misses wound ' + P.friends.join(', ') + '!' : '');
   }
@@ -294,6 +398,7 @@
       HORDER.forEach(t => {
         const all = byCell[k].h.filter(x => x.type === t), max = D.hollowMaxHp(t);
         const hurt = all.filter(x => D.hollowHp(x) < max), fresh = all.filter(x => D.hollowHp(x) >= max);
+        if (t === 'fallen') { all.forEach(x => groups.push({ type: t, n: 1, hp: D.hollowHp(x), max, key: 'i' + x.id, ids: [x.id], name: x.name })); return; }
         hurt.forEach(x => groups.push({ type: t, n: 1, hp: D.hollowHp(x), max, key: 'i' + x.id, ids: [x.id] }));
         if (fresh.length) groups.push({ type: t, n: fresh.length, hp: max, max, key: t, ids: fresh.map(x => x.id) });
       });
@@ -355,7 +460,7 @@
         if (e.dataset.sig !== sig) {
           e.dataset.sig = sig;
           const bar = v.g.max > 1 ? '<span class="hbar" title="' + v.g.hp + ' / ' + v.g.max + ' HP">' + Array.from({ length: v.g.max }, (_, i) => '<i' + (i < v.g.hp ? '' : ' class="x"') + '></i>').join('') + '</span>' : '';
-          e.innerHTML = '<svg viewBox="0 0 40 40"><use href="#hv-' + v.g.type + '"/></svg>' + (v.g.n > 1 ? '<b>\u00d7' + v.g.n + '</b>' : '') + bar;
+          e.innerHTML = '<svg viewBox="0 0 40 40"><use href="#hv-' + v.g.type + '"/></svg>' + (v.g.n > 1 ? '<b>\u00d7' + v.g.n + '</b>' : '') + bar + (v.g.name ? '<span class="nm">' + esc(v.g.name) + '</span>' : '');
           e.title = v.g.n + ' ' + C.hollows[v.g.type].name + (v.g.n > 1 ? 's' : '') + (v.g.max > 1 ? ' \u2014 ' + v.g.hp + '/' + v.g.max + ' HP' + (v.g.n > 1 ? ' each' : '') : '');
         }
       } else {
@@ -404,6 +509,7 @@
     const { w, h } = S.map, cw = 100 / w, ch = 100 / h;
     S.fx.forEach(f => {
       const { r, c } = cellXY(f.cell);
+      if (f.kind === 'boom') return boomFx(f, r, c, cw, ch);
       const d = document.createElement('div');
       d.className = 'fx ' + f.kind;
       d.style.cssText = 'left:' + c * cw + '%;top:' + r * ch + '%;width:' + cw + '%;height:' + ch + '%';
@@ -411,6 +517,71 @@
       setTimeout(() => d.remove(), 950);
     });
     S.fx = [];
+  }
+
+  /* A car going up. Layered like a real fireball: a white-hot core that flares and dies first, a billowing
+     orange body (turbulence-distorted, so its edge boils instead of being a clean circle), dark red edges,
+     then rolling black smoke that rises and thins. Glowing embers and dark debris fly out, a heat shimmer ring
+     rolls past, and the ground lights up orange. It fills the car's zone and rolls about halfway into the zones
+     the blast reaches, clipped so nothing spills through a wall into a building. The board shakes. */
+  function boomFx(f, r, c, cw, ch) {
+    const d = document.createElement('div'), W = S.map.w;
+    d.className = 'boomfx';
+    d.style.cssText = 'left:' + (c - 1) * cw + '%;top:' + (r - 1) * ch + '%;width:' + 3 * cw + '%;height:' + 3 * ch + '%';
+    const zones = [f.cell].concat(f.ring || []);
+    const u = Math.random().toString(36).slice(2, 8), seed = 1 + Math.floor(Math.random() * 90);
+    const has = (dr, dc) => zones.includes((r + dr) * W + c + dc);
+    const clip = zones.map(z => { const zr = Math.floor(z / W) - r + 1, zc = z % W - c + 1; return '<rect x="' + (zc * 100 - 1) + '" y="' + (zr * 100 - 1) + '" width="102" height="102"/>'; }).join('');
+    const rnd = (a, b) => a + Math.random() * (b - a), n1 = x => x.toFixed(1);
+    // the shape of the blast: a lumpy cluster over the car's zone, plus a lobe into each zone it reaches
+    const blobs = [[150, 150, 56]];
+    for (let k = 0; k < 7; k++) { const a = k / 7 * Math.PI * 2 + rnd(-0.3, 0.3), dd = rnd(22, 36); blobs.push([150 + Math.cos(a) * dd, 150 + Math.sin(a) * dd, rnd(34, 44)]); }
+    for (let k = 0; k < 8; k++) {
+      const a = k * Math.PI / 4, dr = Math.round(Math.sin(a)), dc = Math.round(Math.cos(a));
+      if (!has(dr, dc)) continue;
+      const diag = k % 2 === 1, dist = diag ? 72 : 64, rr = diag ? 27 : 34, j = rnd(-0.15, 0.15);
+      blobs.push([150 + Math.cos(a + j) * dist, 150 + Math.sin(a + j) * dist, rr + rnd(0, 5)]);
+    }
+    const cluster = k => blobs.map(([x, y, rr]) => '<circle cx="' + n1(x) + '" cy="' + n1(y) + '" r="' + n1(rr * k) + '"/>').join('');
+    // embers and debris
+    let embers = '', debris = '';
+    for (let k = 0; k < 22; k++) {
+      const a = rnd(0, Math.PI * 2), l = rnd(45, 115);
+      embers += '<circle class="be" cx="150" cy="150" r="' + n1(rnd(1.4, 3.2)) + '" style="--dx:' + n1(Math.cos(a) * l) + 'px;--dy:' + n1(Math.sin(a) * l - rnd(0, 18)) + 'px;animation-delay:' + n1(rnd(0, 0.15)) + 's;animation-duration:' + n1(rnd(0.7, 1.3)) + 's"/>';
+    }
+    for (let k = 0; k < 9; k++) {
+      const a = rnd(0, Math.PI * 2), l = rnd(50, 100), sz = rnd(3, 6);
+      debris += '<rect class="bd" x="' + n1(150 - sz / 2) + '" y="' + n1(150 - sz / 2) + '" width="' + n1(sz) + '" height="' + n1(sz * rnd(0.5, 1)) + '" style="--dx:' + n1(Math.cos(a) * l) + 'px;--dy:' + n1(Math.sin(a) * l) + 'px;--rot:' + n1(rnd(-540, 540)) + 'deg;animation-delay:' + n1(rnd(0, 0.06)) + 's"/>';
+    }
+    d.innerHTML = '<svg viewBox="0 0 300 300" preserveAspectRatio="none"><defs>' +
+      '<clipPath id="bc' + u + '">' + clip + '</clipPath>' +
+      // boiling edges: fractal noise pushes the shapes around, and the noise itself drifts while it burns
+      '<filter id="bfF' + u + '" x="-40%" y="-40%" width="180%" height="180%"><feTurbulence type="fractalNoise" baseFrequency="0.045" numOctaves="3" seed="' + seed + '" result="n"><animate attributeName="baseFrequency" dur="1.8s" values="0.06;0.03" fill="freeze"/></feTurbulence>' +
+        '<feDisplacementMap in="SourceGraphic" in2="n" scale="26" xChannelSelector="R" yChannelSelector="G"/></filter>' +
+      '<filter id="bfS' + u + '" x="-50%" y="-50%" width="200%" height="200%"><feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="4" seed="' + (seed + 7) + '" result="n"><animate attributeName="baseFrequency" dur="2.6s" values="0.04;0.02" fill="freeze"/></feTurbulence>' +
+        '<feDisplacementMap in="SourceGraphic" in2="n" scale="34" xChannelSelector="R" yChannelSelector="G" result="d"/><feGaussianBlur in="d" stdDeviation="2.2"/></filter>' +
+      '<filter id="bfG' + u + '" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="9"/></filter>' +
+      '<filter id="bfE' + u + '" x="-300%" y="-300%" width="700%" height="700%"><feGaussianBlur stdDeviation="1.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
+      '<radialGradient id="bgL' + u + '"><stop offset="0" stop-color="#ffb040" stop-opacity=".75"/><stop offset=".55" stop-color="#ff6a1a" stop-opacity=".35"/><stop offset="1" stop-color="#ff4a00" stop-opacity="0"/></radialGradient>' +
+      '<radialGradient id="bgH' + u + '" cx="150" cy="150" r="90" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffffff"/><stop offset=".35" stop-color="#fff2b0"/><stop offset=".8" stop-color="#ffc640"/><stop offset="1" stop-color="#ff9a20"/></radialGradient>' +
+      '<radialGradient id="bgO' + u + '" cx="150" cy="150" r="115" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffd860"/><stop offset=".35" stop-color="#ff9a2a"/><stop offset=".7" stop-color="#f0561a"/><stop offset="1" stop-color="#a8200c"/></radialGradient>' +
+      '<radialGradient id="bgR' + u + '" cx="150" cy="150" r="120" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#c8401a"/><stop offset=".6" stop-color="#7a1a0a"/><stop offset="1" stop-color="#2a0a06"/></radialGradient>' +
+      '<radialGradient id="bgS' + u + '" cx="150" cy="150" r="120" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4a4240"/><stop offset=".6" stop-color="#2c2624"/><stop offset="1" stop-color="#151210"/></radialGradient>' +
+      '</defs><g clip-path="url(#bc' + u + ')">' +
+        '<circle class="blight" cx="150" cy="150" r="150" fill="url(#bgL' + u + ')"/>' +
+        '<g class="bsmoke" filter="url(#bfS' + u + ')" fill="url(#bgS' + u + ')">' + cluster(1.08) + '</g>' +
+        '<g class="bdark" filter="url(#bfF' + u + ')" fill="url(#bgR' + u + ')">' + cluster(1.04) + '</g>' +
+        '<g class="bfire" filter="url(#bfF' + u + ')" fill="url(#bgO' + u + ')">' + cluster(0.94) + '</g>' +
+        '<g class="bhot" filter="url(#bfF' + u + ')" fill="url(#bgH' + u + ')">' + cluster(0.62) + '</g>' +
+        '<circle class="bglow" cx="150" cy="150" r="48" fill="#fff4c8" filter="url(#bfG' + u + ')"/>' +
+        '<circle class="bring" cx="150" cy="150" r="40" filter="url(#bfG' + u + ')"/>' +
+        '<g filter="url(#bfE' + u + ')">' + embers + '</g>' + debris +
+      '</g></svg>';
+    $('board').appendChild(d);
+    const bd = $('board');
+    bd.classList.remove('shake'); void bd.offsetWidth; bd.classList.add('shake');
+    setTimeout(() => bd.classList.remove('shake'), 550);
+    setTimeout(() => d.remove(), 3400);
   }
 
   /* ---------- side panels ---------- */
@@ -435,10 +606,11 @@
       const left = S.scav.filter(x => x.owner === cp && !x.dead && !x.escaped && !x.done).map(x => x.name);
       msg = act ? act.name + ' is acting. Spend actions, then press End activation.'
         : left.length + ' scavenger' + (left.length === 1 ? '' : 's') + ' still to act. Pick one under the map, then act.';
+      if (botPlayer(cp)) { h = (S.players.length > 1 ? p.name : 'Bots') + (ui.botPaused ? ' (paused)' : ' playing'); msg = ui.botWhy || 'Thinking\u2026'; }
     } else if (S.phase === 'hollows') { h = 'The Hollow move'; msg = 'Attacks, then movement, then the breaches surge.'; }
     else if (S.phase === 'won') { h = 'Op complete'; msg = S.result; }
     else { h = 'Op failed'; msg = S.result; }
-    el.innerHTML = '<b>' + esc(h) + '</b><span>' + esc(msg) + '</span>';
+    el.innerHTML = '<b>' + esc(h) + '</b><span>' + esc(msg) + '</span>' + botBar();
   }
 
   const trainOf = tk => (S.trains || []).find(t => t.track === (tk || 0));
@@ -462,10 +634,18 @@
       h += '<li class="' + (k.done ? 'ok' : 'now') + '"><b>' + (n++) + '. Unlock the ' + esc(b ? b.name : 'door') + '</b><span class="cnt">' + (k.done ? '\u2713' : 'locked') + '</span><div class="crates"><button class="crt' + (k.done ? ' got' : '') + '" data-cell="' + k.cell + '" title="Show on the map">' + (k.done ? '\u2713 ' : '') + 'Keycard: ' + esc(where(k.cell)) + '</button></div>' +
         '<small>' + (k.done ? 'Unlocked. Its doors open like any other now.' : 'Its doors are padlocked. Take the keycard (1 action) to unlock them.') + '</small></li>';
     });
+    if (S.bridgeGoal) {
+      const br = (S.bridges || [])[0] || {}, t = (S.terminals || []).find(x => x.bridge != null), down = D.bridgeGoalDone(S), pw = (S.gens || []).some(g2 => g2.fuel > 0);
+      h += '<li class="' + (down ? 'ok' : 'now') + '"><b>' + (n++) + '. Lower the bridge</b><span class="cnt">' + (down ? '\u2713' : br.pending === 'lower' ? 'coming down' : (br.progress || 0) + ' / 2') + '</span>' +
+        (t ? '<div class="crates"><button class="crt' + (down ? ' got' : '') + '" data-cell="' + t.cell + '" title="Show on the map">' + (down ? '\u2713 ' : '') + 'Bridge controls</button></div>' : '') +
+        '<small>' + (down ? 'Done: the EXIT no longer waits on it. Raising it again won\u2019t undo this.' : br.pending === 'lower' ? 'It comes down at the end of this round.' :
+          'Work the bridge controls in 2 different rounds (Locksmith 1 action, others 2). ' + (pw ? 'The generator is running.' : 'They need power: fuel the generator first.')) + '</small></li>';
+    }
     const out = S.scav.filter(x => x.escaped);
-    h += '<li class="' + (done ? 'now' : 'wait') + '"><b>' + n + '. Escape through the EXIT</b><span class="cnt">' + out.length + ' escaped</span><small>' +
-      (done ? 'Stand on the EXIT ' + exitWhere() + ' with no Hollow there and press Escape (free, ends that scavenger\u2019s turn). Escaped scavengers are safe but out of the fight, and no longer count toward Heat. The op ends when nobody is left on the board.' + (holExit ? ' Clear the ' + holExit + ' Hollow standing on it first.' : '') + (atExit ? ' ' + atExit + ' on the EXIT now.' : '') + (out.length ? ' Out: ' + out.map(x => esc(x.name)).join(', ') + '.' : '')
-        : 'Unlocks once ' + need + ' crate' + (need > 1 ? 's are' : ' is') + ' taken. The EXIT is ' + exitWhere() + '.') + '</small></li></ol>';
+    const gateOpen = D.exitOpen(S);
+    h += '<li class="' + (gateOpen ? 'now' : 'wait') + '"><b>' + n + '. Escape through the EXIT</b><span class="cnt">' + out.length + ' escaped</span><small>' +
+      (gateOpen ? 'Stand on the EXIT ' + exitWhere() + ' with no Hollow there and press Escape (free, ends that scavenger\u2019s turn). Escaped scavengers are safe but out of the fight, and no longer count toward Heat. The op ends when nobody is left on the board.' + (holExit ? ' Clear the ' + holExit + ' Hollow standing on it first.' : '') + (atExit ? ' ' + atExit + ' on the EXIT now.' : '') + (out.length ? ' Out: ' + out.map(x => esc(x.name)).join(', ') + '.' : '')
+        : 'Unlocks once ' + (need ? need + ' crate' + (need > 1 ? 's are' : ' is') + ' taken' : '') + (S.bridgeGoal && !D.bridgeGoalDone(S) ? (need ? ' and ' : '') + 'the bridge has come down' : '') + '. The EXIT is ' + exitWhere() + '.') + '</small></li></ol>';
     (S.trains || []).forEach(t => {
       const many = multiT(), nm = many ? lineName(t.track) : 'track';
       const aboard = D.living(S).filter(x => S.map.cells[x.cell].t === 'rail' && (S.map.cells[x.cell].tk || 0) === t.track).length;
@@ -570,6 +750,10 @@
     if (ui.preview) { el.innerHTML = '<p class="hint" style="margin:0">Set up your squad to begin.</p>'; return; }
     if (S.phase === 'hollows') { el.innerHTML = '<div class="ahead"><h2>The Hollow move</h2><small>Attacks, then movement, then the breaches surge.</small></div>'; return; }
     if (S.phase === 'won' || S.phase === 'lost') { el.innerHTML = '<div class="ahead"><h2>' + (S.phase === 'won' ? 'Op complete' : 'Op failed') + '</h2><small>' + esc(S.result || '') + '</small></div>'; return; }
+    if (botPlayer(cp) && !ui.botPaused) {
+      el.innerHTML = '<div class="ahead"><h2>Bots are playing</h2><small>' + esc(ui.botWhy || '') + '</small></div><p class="hint" style="margin:6px 0 0">Pause above the map to look around or step one action at a time. Take over to play the rest yourself.</p>';
+      return;
+    }
     // quick picker: this player's scavengers still in the fight
     const mine = S.scav.filter(x => x.owner === cp && !x.dead && !x.escaped);
     const picker = '<div class="pick">' + mine.map(x => {
@@ -609,6 +793,7 @@
       if (o.heal.includes(sc.id)) b += '<button data-a="heal" data-to="' + sc.id + '">Patch yourself up<small>Medic \u00b7 +1 health</small></button>';
       else if (o.bandage.includes(sc.id)) b += '<button data-a="bandage" data-to="' + sc.id + '">Use Bandage on yourself<small>+1 health</small></button>';
       if (o.medkit.includes(sc.id)) b += '<button data-a="medkit" data-to="' + sc.id + '">Use Medkit on yourself<small>full health</small></button>';
+      b += objButtons(sc, o);
       b += '<button data-a="end" class="primary endb">End activation<small>key E</small></button>';
       h += '<div class="abtns">' + b + '</div>';
       const mates = D.scavIn(S, sc.cell).filter(x => x.id !== sc.id);
@@ -638,6 +823,127 @@
     el.innerHTML = h;
     numberKeys(el);
   }
+  /* ---------- the objects in your zone: cars, gas, cans, bodies, terminals, the generator, boats ---------- */
+  const DIRNAME = { N: 'north', E: 'east', S: 'south', W: 'west' };
+  const hurtLine = list => list.length ? list.map(x => x.name + (x.dies ? ' DIES' : ' \u2212' + x.wounds)).join(', ') : '';
+  const objBtn = (label, sub, act, opt) => {
+    opt = opt || {};
+    return '<button data-a="obj" data-act=\'' + esc(JSON.stringify(act)) + '\'' + (opt.warn ? ' data-warn="' + esc(opt.warn) + '"' : '') + (opt.hl ? ' data-hl="' + opt.hl.join(',') + '"' : '') + (opt.cls ? ' class="' + opt.cls + '"' : '') +
+      (opt.off ? ' disabled title="' + esc(opt.off) + '"' : '') + '>' + esc(label) + '<small' + (opt.warn ? ' class="warn"' : '') + '>' + esc(opt.off || (opt.warn ? '\u26a0 ' + opt.warn : sub)) + '</small></button>';
+  };
+  function shotWarn(sc, t) {
+    if (t.kind === 'car') {
+      const c = D.getCar(S, t.id);
+      if (!c.gas) return '';
+      const hit = hurtLine(D.blastPreview(S, c));
+      const w = C.gear[sc.hands[t.hand != null ? t.hand : 0]] || {};
+      return (c.hp <= 1 || (w.dmg || 1) >= c.hp ? 'One hit can blow it up right now' : 'At 0 HP it blows up at once') + (hit ? ' \u2014 would hit ' + hit : '');
+    }
+    if (t.kind === 'gas') {
+      const cells = D.gasNetwork(S, [t.cell]);
+      const hit = [].concat(...cells.map(c => D.firePreview(S, c)));
+      // cars sitting in the gas go up with it
+      const cars = (S.cars || []).filter(c => !c.gone && !c.wreck && c.gas > 0 && cells.includes(c.cell));
+      cars.forEach(c => D.blastPreview(S, c).forEach(x => { if (!hit.some(y => y.name === x.name)) hit.push(x); }));
+      const what = cars.length ? 'The gas burns and ' + (cars.length > 1 ? cars.length + ' cars explode' : 'a car explodes') : 'The whole trail burns';
+      return hit.length || cars.length ? what + (hit.length ? ': ' + hurtLine(hit) : '') : '';
+    }
+    const hit = D.firePreview(S, t.cell);
+    return hit.length ? 'The zone burns: ' + hurtLine(hit) : '';
+  }
+  function objButtons(sc, o) {
+    const ob = o.obj; if (!ob) return '';
+    let b = '';
+    const left = o.left, here = (n, extra) => (left >= n ? extra || '' : 'needs ' + n + ' action' + (n > 1 ? 's' : ''));
+    const away = c => { const d = D.los(S, sc.cell, c); return d === 0 ? 'your zone' : d + ' zone' + (d > 1 ? 's' : '') + ' away'; };
+    // shooting objects (a separate action from shooting Hollow)
+    // One button per thing you can shoot, named by where it is; a gas trail is one target however many of its
+    // zones are in range (you aim at the nearest). Hover a button to see its target outlined on the map.
+    ob.shoot.filter(sh => !(sh.hand === 1 && sc.hands[0] === sc.hands[1] && C.gear[sc.hands[1]].dual)).forEach(sh => {
+      const seenGas = new Set(), w = C.gear[sc.hands[sh.hand]].name;
+      const gasT = sh.targets.filter(t => t.kind === 'gas').sort((a, b2) => D.los(S, sc.cell, a.cell) - D.los(S, sc.cell, b2.cell));
+      const list = sh.targets.filter(t => t.kind !== 'gas').map(t => Object.assign({ hl: [t.cell] }, t));
+      gasT.forEach(t => { if (seenGas.has(t.cell)) return; const net = D.gasNetwork(S, [t.cell]); net.forEach(c => seenGas.add(c)); list.push(Object.assign({ hl: net }, t)); });
+      list.forEach(t => {
+        const nm = t.kind === 'car' ? 'the car' : t.kind === 'can' ? 'the gas can' : 'the gas';
+        const where = whereIs(sc.cell, t.cell), many = list.filter(x => x.kind === t.kind).length > 1;
+        b += objBtn('Shoot ' + nm + (many || t.cell !== sc.cell ? ' ' + where : '') + ' (' + w + ')', away(t.cell) + (t.kind === 'gas' && t.hl.length > 1 ? ' \u00b7 ' + t.hl.length + ' zones of gas' : ''),
+          { type: 'shoot', hand: sh.hand, kind: t.kind, id: t.id, cell: t.cell }, { warn: shotWarn(sc, t), hl: t.hl });
+      });
+    });
+    ob.cars.forEach(c => {
+      const nm = 'car (' + c.hp + ' HP, ' + c.gas + ' gas)';
+      if (ob.melee.length && c.alarm) b += objBtn('Smash a window', 'sets off its alarm: 3 Racket', { type: 'smash', car: c.id, hand: ob.melee[0] }, { warn: 'Alarm: 3 Racket here', off: here(1) });
+      if (!c.sabotaged) b += objBtn('Sabotage the ' + nm, 'cut the alarm, 1 HP left', { type: 'sabotage', car: c.id }, { off: here(ob.sabotageCost) });
+      if (c.gas > 0 && !sc.pour) b += objBtn('Suck gas: spit a wick', 'gas here + next 2 zones you enter', { type: 'wick', car: c.id }, { off: here(1) });
+      ob.cans.filter(k => k.gas < 2).forEach(k => { if (c.gas > 0) b += objBtn('Fill the gas can (' + k.gas + '/2)', '1 gas from the car', { type: 'fill', car: c.id, slot: k.slot }, { off: here(1) }); });
+      c.sides.forEach(sd => { if (!(ob.brace && ob.brace.car === c.id && ob.brace.side === sd)) b += objBtn('Brace to push ' + DIRNAME[OPPD[sd]], 'from its ' + DIRNAME[sd] + ' side', { type: 'brace', car: c.id, side: sd }, { off: here(1) }); });
+    });
+    if (ob.brace) {
+      const p = ob.push;
+      if (p) b += objBtn('Push the car ' + DIRNAME[p.dir] + (p.spots > 1 ? ' (2 spots)' : ''), p.crew.length ? 'with ' + p.crew.map(x => x.name + ' (' + x.left + ')').join(', ') : 'needs a second pusher braced', { type: 'push' }, { cls: 'primary', off: p.ok ? '' : (!p.crew.length ? 'Needs a second pusher braced on this side' : left < 1 ? 'needs 1 action' : 'Can\u2019t push that way') });
+      b += objBtn('Let go of the car', 'free', { type: 'release' });
+    }
+    ob.cans.filter(k => k.hand && k.gas > 0 && !sc.pour).forEach(k => { b += objBtn('Pour a gas trail', 'this zone + next 2 you enter', { type: 'pour', slot: k.slot }, { off: here(1) }); });
+    if (ob.pouring) b += '<button class="wide" disabled>Laying gas: the next ' + ob.pouring + ' zone' + (ob.pouring > 1 ? 's' : '') + ' you enter</button>';
+    ob.cans.forEach(k => { b += objBtn('Drop the gas can (' + k.gas + ')', 'free \u00b7 shoot it later', { type: 'drop', slot: k.slot }); });
+    ob.items.forEach(it => { b += objBtn('Pick up the ' + C.gear[it.item].name, '1 action', { type: 'pickup', item: it.id }, { off: here(1) }); });
+    ob.bodiesUp.forEach(x => { b += objBtn('Put ' + x.name + ' down', 'so they don\u2019t rise', { type: 'putdown', body: x.sid }, { off: here(1) }); });
+    ob.pick.forEach(d => { b += objBtn('Pick the padlock', 'Key to the city \u00b7 3 actions', { type: 'pick', door: d }, { off: here(3) }); });
+    ob.terminals.forEach(t => {
+      const n = t.cost, used = t.used ? 'Already worked this round' : '';
+      if (t.bridge) {
+        if (!t.lowered && !t.pending) b += objBtn('Lower the bridge (' + t.progress + '/2)', n + ' action' + (n > 1 ? 's' : '') + ' \u00b7 once a round', { type: 'terminal', t: t.id, op: 'lower' }, { off: used || (!t.power ? 'No power \u2014 fuel the generator' : here(n)) });
+        if (t.lowered && !t.pending) b += objBtn('Raise the bridge', 'anything on it falls', { type: 'terminal', t: t.id, op: 'raise' }, { off: used || (!t.power ? 'No power \u2014 fuel the generator' : here(n)), warn: bridgeWarn() });
+        if (t.pending) b += '<button class="wide" disabled>The bridge ' + (t.pending === 'lower' ? 'comes down' : 'goes up') + ' at the end of this round</button>';
+      } else if (!t.none) {
+        if (t.here) { b += objBtn('Hold the train', '+1 round', { type: 'terminal', t: t.id, op: 'hold' }, { off: used || here(n) }); b += objBtn('Send the train off', 'leaves this round', { type: 'terminal', t: t.id, op: 'send' }, { off: used || here(n) }); }
+        else b += objBtn('Call the train', t.called ? 'already called' : 'arrives this round\u2019s end', { type: 'terminal', t: t.id, op: 'call' }, { off: used || (t.called ? 'Already called' : here(n)) });
+      }
+    });
+    ob.gens.forEach(gn => { const can = ob.cans.find(k => k.gas > 0); b += objBtn(gn.fuel ? 'Top up the generator (' + gn.fuel + ')' : 'Fuel the generator', '1 gas = 3 rounds \u00b7 1 Racket a round', { type: 'fuel', g: gn.id, slot: can && can.slot }, { off: !can ? 'Needs a gas can with gas' : here(1) }); });
+    ob.boats.forEach(bt => { b += objBtn('Get in the boat', 'from the dock \u00b7 2 seats \u00b7 1 action', { type: 'board', boat: bt.id }, { off: bt.full ? 'The boat is full' : o.hollowsHere ? 'Not with Hollow on you' : here(1) }); });
+    if (ob.inBoat) {
+      const ib = ob.inBoat;
+      if (ib.crew >= 2) ib.rows.forEach(n => { b += objBtn('Row ' + DIRNAME[D.dirTo(S, sc.cell, n)], ib.pool + ' action' + (ib.pool === 1 ? '' : 's') + ' aboard', { type: 'row', to: n }, { off: ib.crew < 2 ? 'It takes two to row: wait for a partner' : ib.pool < 1 ? 'Nobody aboard has an action left' : '' }); });
+      if (ib.crew < 2) b += '<button class="wide" disabled>Waiting for a second rower. End this activation; a partner can climb in from the dock.</button>';
+      ib.land.forEach(n => { b += objBtn('Get out onto the dock', DIRNAME[D.dirTo(S, sc.cell, n)] + ' \u00b7 1 action', { type: 'disembark', to: n }, { off: here(1) }); });
+    }
+    return b;
+  }
+  const OPPD = { N: 'S', S: 'N', E: 'W', W: 'E' };
+  // "to the north-west", "in your zone"
+  function whereIs(from, to) {
+    if (from === to) return 'in your zone';
+    const a = cellXY(from), b = cellXY(to), dr = b.r - a.r, dc = b.c - a.c;
+    const ns = dr < 0 ? 'north' : dr > 0 ? 'south' : '', ew = dc < 0 ? 'west' : dc > 0 ? 'east' : '';
+    const d = Math.abs(dr) > 2 * Math.abs(dc) ? ns : Math.abs(dc) > 2 * Math.abs(dr) ? ew : ns + '-' + ew;
+    return 'to the ' + d;
+  }
+  // outline zones on the map while a button that aims at them is hovered
+  function showHl(cells) {
+    document.querySelectorAll('#board .fx.hl').forEach(x => x.remove());
+    if (!cells) return;
+    const { w, h } = S.map;
+    cells.forEach(cell => {
+      const { r, c } = cellXY(cell), d = document.createElement('div');
+      d.className = 'fx hl';
+      d.style.cssText = 'left:' + c * 100 / w + '%;top:' + r * 100 / h + '%;width:' + 100 / w + '%;height:' + 100 / h + '%';
+      $('board').appendChild(d);
+    });
+  }
+  function bridgeWarn() {
+    const on = S.scav.filter(x => !x.dead && !x.escaped && S.map.cells[x.cell].t === 'bridge').map(x => x.name);
+    return on.length ? on.join(', ') + ' would fall and die' : '';
+  }
+  function doObj(btn) {
+    showHl(null);
+    const sc = selScav(), a = Object.assign(JSON.parse(btn.dataset.act), { sid: sc.id });
+    const warn = btn.dataset.warn;
+    if (!warn) return act(a);
+    openModal('<h2>Are you sure?</h2><p>' + esc(warn) + '.</p><div class="btns"><button data-m="go" class="primary">Do it</button><button data-m="no">Cancel</button></div>',
+      { go: () => { closeModal(); act(a); }, no: closeModal });
+  }
   // 1-9 on the action buttons, so a turn can be played from the keyboard
   function numberKeys(el) {
     let n = 0;
@@ -665,6 +971,14 @@
     const list = o => Object.keys(o).map(t => nm(t, o[t])).join(', ');
     const where = R.melee ? 'melee, your zone' : R.dist === 0 ? 'into your own zone' : R.dist + ' zone' + (R.dist > 1 ? 's' : '') + ' away';
     let title, tone, lines = [];
+    if (R.object) {
+      const nm = { car: 'the car', can: 'the gas can', gas: 'the gas trail' }[R.object];
+      title = R.auto ? 'Lit' : R.hits ? 'Hit' : 'Miss'; tone = R.auto || R.hits ? 'kill' : 'miss';
+      if (!R.auto) lines.push(R.dice + (R.dice > 1 ? ' dice' : ' die') + ' at ' + nm + ', each needed ' + R.need + '+. ' + (R.hits ? R.hits + ' hit' + (R.hits > 1 ? 's' : '') + '.' : 'Nothing hit.'));
+      else lines.push('Any gunshot lights gas. No roll needed.');
+      if (R.result) lines.push(R.result);
+      return { title, tone, head: R.who + ' \u00b7 ' + R.weapon + ' \u00b7 ' + (R.dist === 0 ? 'your zone' : R.dist + ' zone' + (R.dist > 1 ? 's' : '') + ' away'), lines };
+    }
     if (R.fire) { title = R.kills + ' burned'; tone = 'kill'; lines.push('Fire takes everything in the zone: ' + (list(R.killed) || 'nothing') + '.'); }
     else {
       title = !R.hits ? 'Miss' : R.kills ? R.kills + ' down' : (R.chips && R.chips.length) ? 'Wounded' : 'No kill';
@@ -695,6 +1009,8 @@
   }
 
   function showCombat(R) {
+    // let a car explosion play before the readout covers it
+    if (R.object === 'car' && /BOOM/.test(R.result || '') && !R.shown) { R.shown = true; return setTimeout(() => showCombat(R), 900); }
     const T = combatText(R), { w, h } = S.map, to = cellXY(R.to), fr = cellXY(R.from), U = DZ_ART.U;
     // tracer / slash on the map
     const g = $('gFx');
@@ -707,7 +1023,7 @@
     // floating result over the target zone
     const f = document.createElement('div');
     f.className = 'float ' + T.tone;
-    f.textContent = T.tone === 'miss' ? 'MISS' : T.tone === 'hit' ? ((R.chips && R.chips.length) ? '\u2212' + R.chips.reduce((n, c) => n + c.from - c.to, 0) + ' HP' : 'NO KILL') : '\u2212' + R.kills;
+    f.textContent = R.object ? (T.tone === 'miss' ? 'MISS' : R.auto ? 'FWOOSH' : 'HIT') : T.tone === 'miss' ? 'MISS' : T.tone === 'hit' ? ((R.chips && R.chips.length) ? '\u2212' + R.chips.reduce((n, c) => n + c.from - c.to, 0) + ' HP' : 'NO KILL') : '\u2212' + R.kills;
     f.style.left = (to.c + 0.5) * 100 / w + '%'; f.style.top = (to.r + 0.45) * 100 / h + '%';
     $('board').appendChild(f); setTimeout(() => f.remove(), 1500);
     // readout card
@@ -737,13 +1053,21 @@
     const items = [['street', 'Street', 'Dashed lines mark zone borders'], ['roof', 'Sealed building', 'The word under the name says what\u2019s inside'],
       ['floor', 'Opened building', 'Scavenge each room once'], ['looted', 'Picked clean', 'Already searched'], ['hall', 'Corridor', 'Inside, but open floor. No searching'], ['door', 'Closed door', 'Needs a door tool'], ['doorOpen', 'Open door', 'Free to pass'],
       ['crate', 'Supply crate', 'Grab them all'], ['key', 'Keycard', 'Unlocks a padlocked building'], ['barricade', 'Barricade', 'Blocks the zone. Burn it, or the Hollow batter it down'], ['rail', 'Track', 'Only crossable through a train'], ['train', 'Train', 'Doors open both sides while it\u2019s in'], ['locked', 'Locked door', 'Needs its keycard'], ['stash', 'Stash', 'Bonus gear'], ['survivor', 'Survivor', 'Bonus: rescue them'], ['breach', 'Breach', 'The Hollow pour in here'], ['dormant', 'Dormant breach', 'Opens later'],
-      ['exit', 'Exit', 'Escape here once the crates are in'], ['body', 'Fallen scavenger', 'The bag shows gear left to search'], ['racket', 'Racket', 'Noise that draws the Hollow']];
+      ['exit', 'Exit', 'Escape here once the crates are in'], ['body', 'Fallen scavenger', 'The bag shows gear left to search. Put it down or it rises'], ['racket', 'Racket', 'Noise that draws the Hollow']];
+    // only the things this op actually has
+    const has = { car: (S.cars || []).some(c => !c.wreck), wreck: (S.cars || []).length, gas: (S.cars || []).length || (S.items || []).length, fire: 1, gascan: (S.items || []).length || (S.cars || []).length,
+      generator: (S.gens || []).length, terminal: (S.terminals || []).length, water: S.map.cells.some(c => c.t === 'water'), boat: (S.boats || []).length, bridge: (S.bridges || []).length, herd: !!S.herd };
+    [['car', 'Car', 'Blocks the edge it\u2019s parked against. Push, siphon or blow it'], ['wreck', 'Wreck', 'A blown car. Still blocks'], ['gas', 'Gas', 'Any gunshot or a Molotov lights it'], ['fire', 'Fire', 'Kills Hollow, 2 wounds to scavengers'], ['gascan', 'Gas can', 'Holds 2 gas. Shoot a dropped one and it blows'],
+      ['generator', 'Generator', '1 gas = 3 rounds of power. Loud'], ['terminal', 'Terminal', 'Works the bridge or the trains'], ['water', 'River', 'Only boats cross it. Hollow can\u2019t'], ['boat', 'Boat', 'Two must row it. In and out at docks only'], ['bridge', 'Bridge', 'Lowered from its terminal'], ['herd', 'The Herd', 'Guns do nothing. Dashed zones: where it flows next']]
+      .forEach(x => { if (has[x[0]]) items.push(x); });
     $('mapkey').innerHTML = items.map(([k, a, b]) => '<span>' + A.keyItem(k) + '<span>' + a + '<small>' + b + '</small></span></span>').join('') +
-      HORDER.slice().reverse().map(t => { const H = C.hollows[t]; return '<span><svg viewBox="0 0 40 40"><use href="#hv-' + t + '"/></svg><span>' + esc(H.name) + '<small>' + ((H.hp || 1) > 1 ? 'Damage ' + H.tough + '+' + (t === 'behemoth' ? ' or fire' : '') + ' kills in 1 hit, else ' + H.hp + ' HP' + (H.regen ? ', heals each round' : '') : 'Any hit kills' + (H.acts > 1 ? ', acts twice' : '')) + '</small></span></span>'; }).join('');
+      HORDER.slice().reverse().filter(t => t !== 'fallen' || S.deadRise !== false).map(t => { const H = C.hollows[t]; return '<span><svg viewBox="0 0 40 40"><use href="#hv-' + t + '"/></svg><span>' + esc(H.name) + '<small>' + ((H.hp || 1) > 1 ? 'Damage ' + H.tough + '+' + (t === 'behemoth' ? ' or fire' : '') + ' kills in 1 hit, else ' + H.hp + ' HP' + (H.regen ? ', heals each round' : '') : 'Any hit kills' + (H.acts > 1 ? ', acts twice' : '')) + '</small></span></span>'; }).join('');
   }
 
   function render() {
     if (!S) return;
+    const kk = S.opId + '|' + (S.cars || []).length + '|' + !!S.herd + '|' + (S.items || []).length;
+    if (ui.keyK !== kk) { ui.keyK = kk; renderKey(); }
     renderHeader(); renderBoard(); renderTurn(); renderObj(); renderCard(); renderActs(); renderTeam(); renderLog(); renderDice();
   }
 
@@ -792,6 +1116,13 @@
         { perk: v => { closeModal(); act({ type: 'perk', choice: v }); } });
       return;
     }
+    if (p.kind === 'dive') {
+      openModal('<h2>' + esc(sc.name) + ': the car is about to blow!</h2><p>The fuse is lit. Dive 1 zone clear for free, or stay put.</p><div class="choice">' +
+        p.cells.map(c => '<button data-m="dive" data-v="' + c + '" class="primary"><b>Dive ' + DIRNAME[D.dirTo(S, sc.cell, c)] + '</b></button>').join('') +
+        '<button data-m="dive" data-v=""><b>Stay put</b><small>Take the blast</small></button></div>',
+        { dive: v => { closeModal(); act({ type: 'dive', cell: v === '' ? null : +v }); } });
+      return;
+    }
     const it = p.items[0], g = C.gear[it];
     const free = D.SLOTS.filter(k => !D.slotGet(sc, k));
     const fromBody = p.body && (S.bodies || []).find(b => b.sid === p.body);
@@ -813,19 +1144,33 @@
 
   function showOver() {
     const won = S.phase === 'won';
+    const fresh = won ? (S.objs || []).filter(o => o.type === 'survivor' && o.done && S.scav.some(x => x.id === o.who && x.escaped)).map(o => o.who).filter(unlock) : [];
     const g = won && S.grade && C.grades.find(x => x.id === S.grade);
     openModal((g ? '<div class="grade">' + g.id + '</div>' : '') + '<h2 style="color:' + (won ? '#b6e39a' : 'var(--blood)') + '">' + (won ? 'Op complete' + (g ? ' \u2014 ' + esc(g.label) : '') : 'Op failed') + '</h2><p>' + esc(S.result) + '</p>' +
       '<p>' + S.round + ' round' + (S.round === 1 ? '' : 's') + ' \u00b7 ' + (S.kills || 0) + ' Hollow put down \u00b7 ' + S.crates.filter(c => c.taken).length + '/' + S.cratesNeeded + ' crates \u00b7 peak Heat ' + C.heat.tiers[D.teamTier(S)].label + '</p>' +
+      (fresh.length ? '<p style="color:#b6e39a"><b>' + fresh.map(id => esc(C.npcs[id].name)).join(', ') + '</b> joined your roster.</p>' : '') +
       '<div class="btns"><button class="primary" data-m="again">Play again, same squad</button><button data-m="setup">New setup</button><button data-m="close">Look at the board</button></div>',
       { again: () => startGame(), setup: () => showSetup(), close: closeModal });
   }
 
+  /* The roster: the base six plus anyone rescued and brought home on an op (remembered in this browser). */
+  const ALLCH = () => C.roster.concat(Object.values(C.npcs || {}));
+  function unlocked() { let u = []; try { u = JSON.parse(localStorage.getItem('deadzone.unlocks') || '[]'); } catch (e) {} return new Set(C.roster.map(r => r.id).concat(u)); }
+  function unlock(id) { const u = unlocked(); if (u.has(id)) return false; u.add(id); try { localStorage.setItem('deadzone.unlocks', JSON.stringify([...u].filter(x => !C.roster.some(r => r.id === x)))); } catch (e) {} return true; }
+  function rosterRule(op) {
+    const R = op.roster || {}, ex = new Set(R.exclude || []), req = (R.require || []).filter(id => !ex.has(id)), saved = new Set();
+    (op.objectives || []).forEach(o => { if (o.type === 'survivor') { saved.add(o.who || 'okafor'); ex.add(o.who || 'okafor'); } });
+    return { ex, req: req.filter(id => !saved.has(id)), saved };
+  }
   function showSetup() {
     const cfg = ui.cfg, sv = loadSave();
     const ops = allOps();
     if (!ops.some(o => o.id === cfg.op)) cfg.op = (ui.draftOp && ui.draftOp.id) || C.ops[0].id;
     const op = resolveOp(cfg.op);
     if (ui.preview && S && S.opId !== op.id) { try { S = previewGame(op); render(); } catch (e) {} }
+    const RR = rosterRule(op), UL = unlocked();
+    for (const k in cfg.picks) if (RR.ex.has(k) || !UL.has(k) || !ALLCH().some(r => r.id === k)) delete cfg.picks[k];
+    RR.req.forEach(id => { if (!(id in cfg.picks)) cfg.picks[id] = 0; });
     const owners = cfg.players.map((p, i) => '<option value="' + i + '">' + esc(p.name || 'Player ' + (i + 1)) + '</option>').join('');
     const html = '<h2>Dead Zone</h2><p>A co-op survival game. Your scavengers fight through a city taken by the Hollow. Kills and loot raise your Heat, and Heat makes the surges worse. ' +
       '<a href="#" data-m="rules" style="color:var(--ok)">Rules</a></p>' +
@@ -837,11 +1182,15 @@
       '<p class="hint">' + (cfg.kit !== false ? 'Everyone keeps their signature gear, then the starter kit (' + C.startingKit.map(g => C.gear[g].name).join(', ') + ') is dealt at random as evenly as possible. With fewer than ' + C.startingKit.length + ' scavengers, some get two.' : 'Each scavenger starts with only their signature gear. Leaner, and harder.') + '</p>' +
       '<h3>Players</h3><div class="players">' + [1, 2, 3, 4].map(n => '<button data-m="np" data-v="' + n + '" class="' + (cfg.players.length === n ? 'on' : '') + '">' + n + (n === 1 ? ' (solo)' : '') + '</button>').join('') + '</div>' +
       (cfg.players.length > 1 ? '<div class="players" style="margin-top:8px">' + cfg.players.map((p, i) => '<input id="pn' + i + '" value="' + esc(p.name) + '" aria-label="Player ' + (i + 1) + ' name" style="border-color:' + PCOL[i] + '">').join('') + '</div><p class="hint">Players take turns on this screen, passing it along. Each one controls their own scavengers.</p>' : '<p class="hint">Solo: you control the whole squad.</p>') +
-      '<h3>Squad</h3><p class="hint">Pick 1\u20136 scavengers. Four is the classic size.</p><div class="roster">' +
-      C.roster.map(r => {
-        const on = r.id in cfg.picks;
-        return '<div class="rc' + (on ? ' on' : '') + '" style="--c:' + r.color + '"><label><input type="checkbox" id="pk-' + r.id + '" data-pick="' + r.id + '"' + (on ? ' checked' : '') + '><span class="av">' + DZ_ART.portrait(r) + '</span><span><b>' + esc(r.name) + '</b><br><small>' + esc(r.role) + '</small></span></label>' +
-          '<small><b>' + esc(C.perks[r.start].name) + ':</b> ' + esc(C.perks[r.start].desc) + '<br>Signature gear: ' + r.gear.map(g => esc(C.gear[g].name)).join(', ') + '</small>' +
+      '<h3>Bots</h3><div class="players">' + (cfg.players.length === 1
+        ? '<button data-m="bot" data-v="0" class="' + (cfg.players[0].bot ? '' : 'on') + '">I play</button><button data-m="bot" data-v="1" class="' + (cfg.players[0].bot ? 'on' : '') + '">Bots play, I watch</button>'
+        : cfg.players.map((p, i) => '<button data-m="botp" data-v="' + i + '" class="' + (p.bot ? 'on' : '') + '" style="border-color:' + PCOL[i] + '">' + esc(p.name) + ': ' + (p.bot ? 'bot' : 'human') + '</button>').join('')) +
+        '<button data-m="bottest">Bot test: play it 20+ times\u2026</button></div><p class="hint">' + (cfg.players.some(p => p.bot) ? 'Bots play their scavengers on their own; pause, step, change speed or take over from above the map.' : 'Let bots play to watch the flow of an op, or run a bot test to see how hard it is.') + '</p>' +
+      '<h3>Squad</h3><p class="hint">Pick 1\u20136 scavengers. Four is the classic size.' + (RR.req.length ? ' This op needs ' + RR.req.map(id => esc((ALLCH().find(r => r.id === id) || {}).name || id)).join(', ') + '.' : '') + ' Survivors you rescue and bring home join the roster.</p><div class="roster">' +
+      ALLCH().map(r => {
+        const on = r.id in cfg.picks, lockd = !UL.has(r.id), why = RR.saved.has(r.id) ? 'You rescue them on this op' : RR.ex.has(r.id) ? 'Not on this op' : lockd ? 'Locked: rescue them on an op to unlock' : '', req = RR.req.includes(r.id);
+        return '<div class="rc' + (on ? ' on' : '') + (why ? ' off' : '') + '" style="--c:' + r.color + '"><label><input type="checkbox" id="pk-' + r.id + '" data-pick="' + r.id + '"' + (on ? ' checked' : '') + (why || req ? ' disabled' : '') + '><span class="av">' + DZ_ART.portrait(r) + '</span><span><b>' + esc(r.name) + '</b>' + (req ? ' <em class="req">required</em>' : '') + '<br><small>' + esc(why || r.role) + '</small></span></label>' +
+          '<small><b>' + esc(C.perks[r.start].name) + ':</b> ' + esc(C.perks[r.start].desc) + '<br>Signature gear: ' + (r.gear.filter(Boolean).map(g => esc(C.gear[g].name)).join(', ') || 'none') + '</small>' +
           (cfg.players.length > 1 && on ? '<select id="ow-' + r.id + '" data-own="' + r.id + '" aria-label="Controlled by">' + owners.replace('value="' + cfg.picks[r.id] + '"', 'value="' + cfg.picks[r.id] + '" selected') + '</select>' : '') + '</div>';
       }).join('') + '</div>' +
       '<div class="btns"><button class="primary" data-m="start">Start the op</button>' + (ui.preview ? '' : '<button data-m="close">Back to game</button>') + '</div>';
@@ -854,6 +1203,9 @@
       op: v => { readNames(); cfg.op = v; showSetup(); },
       editor: () => { readNames(); closeModal(); location.hash = 'editor'; },
       kit: v => { readNames(); cfg.kit = v === '1'; showSetup(); },
+      bot: v => { readNames(); cfg.players[0].bot = v === '1'; showSetup(); },
+      botp: v => { readNames(); cfg.players[+v].bot = !cfg.players[+v].bot; showSetup(); },
+      bottest: () => { readNames(); showBotTest(cfg, showSetup); },
       close: closeModal
     });
   }
@@ -861,11 +1213,12 @@
 
   function startGame() {
     const cfg = ui.cfg;
-    const picks = C.roster.filter(r => r.id in cfg.picks).map(r => ({ id: r.id, owner: Math.min(cfg.picks[r.id], cfg.players.length - 1) }));
+    const picks = ALLCH().filter(r => r.id in cfg.picks).map(r => ({ id: r.id, owner: Math.min(cfg.picks[r.id], cfg.players.length - 1) }));
     const opData = resolveOp(cfg.op);
-    S = D.newGame({ op: opData.id, opData: C.ops.includes(opData) ? null : opData, players: cfg.players.map(p => ({ name: p.name })), picks, difficulty: cfg.difficulty || 'standard', kit: cfg.kit !== false, seed: (Math.random() * 4294967295) >>> 0 });
-    ui.preview = false; undo = []; ui.sel = null; ui.mode = null; ui.slot = null; ui.handoff = null;
+    S = D.newGame({ op: opData.id, opData: C.ops.includes(opData) ? null : opData, players: cfg.players.map(p => ({ name: p.name, bot: !!p.bot })), picks, difficulty: cfg.difficulty || 'standard', kit: cfg.kit !== false, seed: (Math.random() * 4294967295) >>> 0 });
+    ui.preview = false; undo = []; ui.sel = null; ui.mode = null; ui.slot = null; ui.handoff = null; ui.botPaused = false; ui.botWhy = '';
     closeModal(); save(); render();
+    if (S.players.every(p => p.bot)) return flow();
     showBrief(() => flow());
   }
 
@@ -896,6 +1249,16 @@
       '<li><b>Grab crate</b>, <b>Make racket</b>, <b>Patch up</b> (Medic or Bandage).</li>' +
       '<li><b>Trade</b> with a teammate in your zone: open the trade window from the In your zone panel and swap any items between you, all for 1 action. <b>Heal</b> a teammate in your zone with Rosa\u2019s Medic perk or a Bandage (+1 health, 1 action).</li>' +
       '<li><b>Search a body</b>: a fallen scavenger keeps all their gear where they fell. With no Hollow in the zone, spend 1 action to take what you want; whatever you leave stays on the body.</li></ul>' +
+      '<h3>Objects and hazards</h3><ul>' +
+      '<li><b>Shooting objects</b> is its own action with a gun (range and sight, your own zone too). A button with \u26a0 says what it will do to your squad first.</li>' +
+      '<li><b>Cars</b> have 4 HP and up to 3 gas. A car parked against a side of its zone blocks that edge for movement (not sight); one in the middle blocks nothing. A gun hit or a smashed window sets off its alarm (3 Racket). <b>Sabotage</b> (2 actions, Locksmith 1) cuts the alarm and leaves 1 HP. At 0 HP with gas it blows up on the spot: everything in its zone burns, and with 2\u20133 gas the blast hits the 8 zones around it, diagonals included (1 damage; walls and closed doors stop it). A Molotov, fire or a blast next to it sets it off too, and one car going up can set off the next. An empty car at 0 HP is wrecked and the edge opens; a blown car leaves a wreck that still blocks.</li>' +
+      '<li><b>Pushing</b>: brace against a car (1 action) on the side away from where it should go. A push takes 1 action from each braced pusher, whoever\u2019s turn it is; actions left when you end your activation braced stay usable for pushing. A third pusher moves it 2 spots. Not with Hollow in your zone. Letting go is free.</li>' +
+      '<li><b>Gas</b>: suck gas from a car (1 action) and you spit a wick: your zone and the next 2 you enter get gas. A gas can holds 2 (fill 1 action per gas; pour a 3-zone trail from a can in hand). Any gunshot, a Molotov or a car\u2019s blast lights the whole trail, and trails that touch burn as one. Fire kills every Hollow in the zone, wounds scavengers 2 (on the spot and on entering), burns barricades and lights cars. It burns through the next Hollow phase. A dropped can with gas blows when shot.</li>' +
+      '<li><b>The Fallen</b>: a dead scavenger rises at the end of the round after they fell, unless someone puts the body down (1 action). A Fallen has 2 HP, hunts the nearest scavenger by path and keeps a trace of who they were. Kill it to get their gear back. Bodies that burn never rise.</li>' +
+      '<li><b>The Herd</b>: a river of Hollow on the roads, 2 lanes wide. Warning arrows show where it comes in 2 rounds early. It hits you each time it moves on out of your zone; moving in, through or out of it costs 2 actions. Guns do nothing: only fire and blasts thin it. Block a lane and it squeezes past; block the road and it turns or batters through. Dashed zones show where it flows next Hollow phase, and a red HERD \u2212N badge over your scavengers shows the hits they\u2019ll take.</li>' +
+      '<li><b>Locksmith</b> (key to the city): picks a padlocked building in 3 actions, works terminals and sabotages cars for 1.</li>' +
+      '<li><b>Terminals</b> (once a round each): a train terminal can hold, call or send off a train; a bridge terminal lowers the bridge over 2 rounds or raises it (whatever is on it falls). Bridge terminals need the <b>generator</b> running: 1 gas from a can = 3 rounds of power, and it makes 1 Racket a round.</li>' +
+      '<li><b>Boats</b> seat 2 and need both seats filled to row: 1 zone per action, from either rower. You get in and out only at a dock (1 action). The boat stays wherever it was left: it only comes back if two people row it back. Hollow can\u2019t enter water.</li></ul>' +
       '<h3>Combat</h3><p>Roll the weapon\u2019s dice; each die at or above its number is a hit. Any hit kills a Shambler or Sprinter. <b>Brutes</b> die to one hit of damage 2+; smaller hits chip their 4 HP instead. The <b>Behemoth</b> dies to one hit of damage 3+ or fire; otherwise each hit chips its 6 HP by the weapon\u2019s damage. Both <b>heal back to full at the end of every round</b>, so chip damage only counts if the squad finishes the job that round. Melee hits go where they do the most good. Ranged hits follow the <b>hit order</b>: Shamblers first, then Brutes and the Behemoth, then Sprinters. While aiming, each target zone shows how many hits it will take. Shoot into a zone with other scavengers and every miss wounds one of them. Two identical dual weapons in hand roll double dice.</p>' +
       '<h3>Glossary</h3><dl class="gloss">' + gl.map(([a, b]) => '<dt>' + a + '</dt><dd>' + b + '</dd>').join('') + '</dl>' +
       '<h3>Reading the board</h3><p>Rooftops are sealed buildings; once a door is opened you see the rooms inside. Dashed lines are zone borders. The lit areas follow your scavengers. Hollow of one type in a zone stack into one figure with a count. The map key under the board names everything.</p><h3>Controls</h3><p>Click zones to move, glowing doors to open, red zones to shoot. Click inventory slots to swap. Keys: <b>E</b> end activation, <b>S</b> scavenge, <b>U</b> undo, <b>Esc</b> cancel. Undo restores the dice too, so redoing an attack rolls the same result.</p>' +
@@ -914,7 +1277,7 @@
   });
   $('mbox').addEventListener('change', e => {
     const t = e.target;
-    if (t.dataset.pick) { readNames(); if (t.checked) ui.cfg.picks[t.dataset.pick] = 0; else delete ui.cfg.picks[t.dataset.pick]; showSetup(); }
+    if (t.dataset.pick) { readNames(); if (t.checked) { if (Object.keys(ui.cfg.picks).length >= 6) { t.checked = false; return toast('Six scavengers at most.'); } ui.cfg.picks[t.dataset.pick] = 0; } else delete ui.cfg.picks[t.dataset.pick]; showSetup(); }
     if (t.dataset.own) ui.cfg.picks[t.dataset.own] = +t.value;
   });
 
@@ -930,7 +1293,14 @@
     const sc = selScav();
     const ctl = sc && D.canControl(S, sc);
     if (ctl && ui.mode && ui.mode.ranged != null) {
-      if (D.rangedTargets(S, sc, ui.mode.ranged).includes(i)) act({ type: 'ranged', sid: sc.id, hand: ui.mode.ranged, to: i });
+      if (D.rangedTargets(S, sc, ui.mode.ranged).includes(i)) {
+        const a = { type: 'ranged', sid: sc.id, hand: ui.mode.ranged, to: i }, w = C.gear[sc.hands[ui.mode.ranged]];
+        const car = w.fire && (S.cars || []).find(c => c.cell === i && !c.gone && !c.wreck && c.gas > 0);
+        const hurt = w.fire ? (car ? D.blastPreview(S, car, sc.id) : D.firePreview(S, i, sc.id)) : [];
+        if (hurt.length) return openModal('<h2>Throw it anyway?</h2><p>' + (car ? 'The car blows at once. ' : 'The zone goes up in flames. ') + esc(hurtLine(hurt)) + '.</p><div class="btns"><button data-m="go" class="primary">Throw</button><button data-m="no">Cancel</button></div>',
+          { go: () => { closeModal(); act(a); }, no: closeModal });
+        act(a);
+      }
       return;
     }
     if (tok) {
@@ -986,10 +1356,13 @@
       case 'give': return act({ type: 'give', sid: sc.id, from: ui.slot, to });
       case 'trade': return showTrade(sc.id, to);
       case 'unslot': ui.slot = null; return render();
+      case 'obj': return doObj(b);
     }
   }
   $('card').addEventListener('click', onActClick);
   $('actbar').addEventListener('click', onActClick);
+  $('actbar').addEventListener('mouseover', e => { const b = e.target.closest('[data-hl]'); showHl(b ? b.dataset.hl.split(',').map(Number) : null); });
+  $('actbar').addEventListener('mouseleave', () => showHl(null));
 
   // the map key remembers whether it was hidden
   try { if (localStorage.getItem('deadzone.keyhidden') === '1') $('keybox').open = false; } catch (e) {}
@@ -1010,7 +1383,8 @@
 
   window.DZ_UI = {
     toast,
-    playOp: op => { ui.draftOp = op; ui.cfg.op = op.id; location.hash = ''; setTimeout(showSetup, 0); }
+    playOp: op => { ui.draftOp = op; ui.cfg.op = op.id; location.hash = ''; setTimeout(showSetup, 0); },
+    botTest: op => { ui.draftOp = op; ui.cfg.op = op.id; showBotTest(ui.cfg, null, op); }
   };
 
   document.addEventListener('keydown', e => {
@@ -1029,7 +1403,6 @@
   /* ---------- boot ---------- */
   function start(data) {
     $('artDefs').innerHTML = DZ_ART.defs();   // shared patterns/gradients, defined once for every board
-    renderKey();
     if (data && data.cfg) ui.cfg = data.cfg;
     if (data && data.draft) ui.draftOp = data.draft;
     if (data && data.ed && window.DZ_EDITOR) DZ_EDITOR.restore(data.ed);

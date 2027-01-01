@@ -1,4 +1,4 @@
-/* Dead Zone — content pack v0.19.0
+/* Dead Zone — content pack v0.24.7
    Everything the rules engine plays with lives here as plain data.
    To reskin or expand the game, edit or replace this file: new gear, enemy types,
    perks, scavengers, map blocks and ops need no engine changes unless they bring a
@@ -6,7 +6,7 @@
 (function (g) {
   const C = {};
 
-  C.meta = { name: 'Dead Zone', version: '0.19.0' };
+  C.meta = { name: 'Dead Zone', version: '0.24.7' };
 
   /* Heat: one track per scavenger. Kills and objectives raise it; each tier unlocks
      something, and the hottest living scavenger sets how hard the surges hit. */
@@ -35,7 +35,15 @@
     shambler: { name: 'Shambler', tough: 1, hp: 1, acts: 1, heat: 1, hitOrder: 1, limit: 36, desc: 'Slow and endless.' },
     sprinter: { name: 'Sprinter', tough: 1, hp: 1, acts: 2, heat: 1, hitOrder: 3, limit: 14, desc: 'Acts twice each Hollow phase.' },
     brute:    { name: 'Brute',    tough: 2, hp: 4, regen: true, acts: 1, heat: 1, hitOrder: 2, limit: 8,  desc: 'Damage 2+ kills in one hit. Otherwise chip its 4 HP down in a single round, or it heals.' },
-    behemoth: { name: 'Behemoth', tough: 3, hp: 6, regen: true, acts: 1, heat: 5, hitOrder: 2, limit: 1,  desc: 'Damage 3+ or fire kills in one hit. Otherwise chip its 6 HP down in a single round, or it heals. Only one at a time.' }
+    behemoth: { name: 'Behemoth', tough: 3, hp: 6, regen: true, acts: 1, heat: 5, hitOrder: 2, limit: 1,  desc: 'Damage 3+ or fire kills in one hit. Otherwise chip its 6 HP down in a single round, or it heals. Only one at a time.' },
+    // A fallen scavenger, risen. Hunts the squad by path even in silence, carries their gear, keeps a trace of who
+    // they were (from their starting perk). Gunfire hits it last, melee first.
+    fallen:   { name: 'Fallen',   tough: 2, hp: 2, acts: 1, heat: 1, hitOrder: 4, limit: 99, desc: 'A fallen scavenger, risen. 2 HP that never heal; a damage-2 hit kills it. Hunts the squad even in silence. Kill it to get their gear back.' }
+  };
+  /* What a Fallen keeps of who it was, by the scavenger's starting perk. */
+  C.fallenTraces = {
+    sprint: 'moves two zones per phase', tough: 'shrugs off the first hit each round', locksmith: 'opens doors',
+    medic: 'heals a wounded Hollow beside it each round', steadyAim: 'is hit first by gunfire', scrounger: 'drops an extra item when killed'
   };
 
   /* Gear. kind: melee | ranged | util | junk.
@@ -55,14 +63,20 @@
     rifle:    { name: 'Hunting Rifle',kind: 'ranged', dice: 1, acc: 3, dmg: 1, range: [1, 3], loud: true },
     smg:      { name: 'SMG',          kind: 'ranged', dice: 3, acc: 5, dmg: 1, range: [0, 1], dual: true, loud: true },
     molotov:  { name: 'Molotov',      kind: 'ranged', fire: true, range: [0, 1], loud: true, consumed: true,
-                note: 'Burns every Hollow in the zone. Can\u2019t be thrown where scavengers stand.' },
+                note: 'Burns everything in the zone: every Hollow dies, scavengers there take 2 wounds. Blows a car with gas at once. Lights gas.' },
     flashlight:{ name: 'Flashlight',  kind: 'util',   note: 'Scavenge draws one extra card (anywhere in inventory).' },
     bandage:  { name: 'Bandage',      kind: 'util',   heal: 1, consumed: true, note: 'Action: heal 1 wound on a scavenger in your zone.' },
     medkit:   { name: 'Medkit',       kind: 'util',   heal: 3, consumed: true, note: 'Action: heal every wound on a scavenger in your zone.' },
     alarm:    { name: 'Alarm Clock',  kind: 'ranged', lure: 3, range: [1, 3], consumed: true,
                 note: 'Throw it 1\u20133 zones: it rings (3 Racket) and pulls Hollow that can\u2019t see anyone.' },
-    beans:    { name: 'Canned Beans', kind: 'junk',   note: 'Useless. Probably.' }
+    beans:    { name: 'Canned Beans', kind: 'junk',   note: 'Useless. Probably.' },
+    // Gas cans: the number is how much gas is in it (holds 2). Fill one from a car, pour it as a trail, fuel a
+    // generator, or drop it and shoot it: a can with gas goes up like a Molotov.
+    gascan0:  { name: 'Gas Can (empty)', kind: 'util', gas: 0, note: 'Fill it at a car (1 action per gas, holds 2).' },
+    gascan1:  { name: 'Gas Can (1 gas)', kind: 'util', gas: 1, note: 'Pour a 3-zone trail, fuel a generator, or drop it and shoot it.' },
+    gascan2:  { name: 'Gas Can (full)',  kind: 'util', gas: 2, note: 'Pour a 3-zone trail (uses 1 gas), fuel a generator, or drop it and shoot it.' }
   };
+  C.canFor = n => 'gascan' + Math.max(0, Math.min(2, n));
 
   /* Loot by building kind. Each room (zone) can be scavenged once, drawing from its building's table.
      tag: shown on the roof so players know what's inside. 'ambush' is not an item: a Shambler lunges
@@ -72,9 +86,9 @@
     police:     { tag: 'Guns',  items: { pistol: 4, shotgun: 3, smg: 2, rifle: 2, flashlight: 1, bandage: 1, ambush: 3 } },
     hospital:   { tag: 'Meds',  items: { bandage: 4, medkit: 3, flashlight: 1, alarm: 1, ambush: 3 } },
     pharmacy:   { tag: 'Meds',  items: { bandage: 5, medkit: 2, flashlight: 1, beans: 1, ambush: 2 } },
-    garage:     { tag: 'Tools', items: { crowbar: 3, fire_axe: 2, sledge: 2, chainsaw: 1, molotov: 1, flashlight: 1, ambush: 2 } },
-    autoshop:   { tag: 'Tools', items: { crowbar: 2, sledge: 2, chainsaw: 2, molotov: 2, flashlight: 1, ambush: 2 } },
-    warehouse:  { tag: 'Tools', items: { crowbar: 2, fire_axe: 2, machete: 2, sledge: 1, chainsaw: 1, flashlight: 2, ambush: 3 } },
+    garage:     { tag: 'Tools', items: { crowbar: 3, fire_axe: 2, sledge: 2, chainsaw: 1, molotov: 1, flashlight: 1, gascan0: 2, ambush: 2 } },
+    autoshop:   { tag: 'Tools', items: { crowbar: 2, sledge: 2, chainsaw: 2, molotov: 2, flashlight: 1, gascan0: 2, ambush: 2 } },
+    warehouse:  { tag: 'Tools', items: { crowbar: 2, fire_axe: 2, machete: 2, sledge: 1, chainsaw: 1, flashlight: 2, gascan0: 1, ambush: 3 } },
     bar:        { tag: 'Fire',  items: { molotov: 4, bat: 2, pistol: 1, shotgun: 1, beans: 1, ambush: 2 } },
     diner:      { tag: 'Lures', items: { alarm: 2, skillet: 2, machete: 2, molotov: 1, beans: 2, ambush: 2 } },
     grocery:    { tag: 'Lures', items: { alarm: 3, bandage: 2, machete: 1, bat: 1, beans: 2, ambush: 2 } },
@@ -85,7 +99,7 @@
     laundromat: { tag: 'Junk',  items: { beans: 3, flashlight: 1, bandage: 1, alarm: 1, ambush: 2 } },
     safehouse:  { tag: 'Safe',  safe: true, items: { bandage: 2, medkit: 1, beans: 2 } }
   };
-  C.lootTagInfo = { Guns: 'guns and ammo', Meds: 'bandages and medkits', Tools: 'axes, crowbars, chainsaws', Fire: 'Molotovs', Lures: 'alarm clocks to pull the Hollow away',
+  C.lootTagInfo = { Guns: 'guns and ammo', Meds: 'bandages and medkits', Tools: 'axes, crowbars, chainsaws, gas cans', Fire: 'Molotovs', Lures: 'alarm clocks to pull the Hollow away',
     Mixed: 'a bit of everything', Junk: 'mostly junk', Safe: 'a quiet place to hole up' };
 
   /* Legacy shared scavenge deck (only used by old saves). */
@@ -111,7 +125,7 @@
     sprint:       { name: 'Sprint',          desc: 'A Move can go up to 2 zones (stops on entering Hollows).' },
     tough:        { name: 'Tough',           desc: 'Ignore the first wound each Hollow phase.' },
     medic:        { name: 'Medic',           desc: 'Action: heal 1 wound on a scavenger in your zone.' },
-    locksmith:    { name: 'Locksmith',       desc: 'Open doors without a tool, silently.' },
+    locksmith:    { name: 'Locksmith',       desc: 'Key to the city: opens doors without a tool, silently; picks a padlocked building (3 actions); sabotages a car and works a terminal for 1 action.' },
     scrounger:    { name: 'Scrounger',       desc: 'Scavenge draws one extra card.' }
   };
 
@@ -530,6 +544,75 @@
       [9, 1, 'N'], [9, 5, 'N'], [9, 9, 'N'], [10, 8, 'W']]
   };
 
+  const GRID = {
+    id: 'gl', name: 'Gridlock',
+    grid: [
+      'AAAA..BBCC::',
+      'AAAA..BBCC::',
+      'DDDD..BBEE::',
+      'DDDD..BBEE::',
+      '............',
+      '............',
+      'FFF:..GGHHHH',
+      'FFF:..GGHHHH',
+      'III:..JJKKKK',
+      'III:..JJKKKK',
+      '::::..::::::',
+      '::::..::::::'
+    ],
+    rooms: {
+      A: ['Diner', 'diner'], B: ['Auto Shop', 'autoshop'], C: ['Gas & Go', 'grocery'], D: ['Pawn Shop', 'police'], E: ['Tire Shop', 'garage'],
+      F: ['Laundromat', 'laundromat'], G: ['Bar', 'bar'], H: ['Warehouse', 'warehouse'], I: ['Garage', 'garage'], J: ['Liquor Store', 'bar'], K: ['Pharmacy', 'pharmacy']
+    },
+    doors: [[1, 3, 'E'], [1, 6, 'W'], [1, 9, 'E'], [3, 3, 'S'], [3, 9, 'S'], [2, 9, 'E'], [6, 2, 'E'], [6, 6, 'W'], [6, 9, 'N'],
+      [8, 2, 'E'], [9, 1, 'S'], [8, 6, 'W'], [9, 7, 'S'], [9, 10, 'S']]
+  };
+  const SIEGE = {
+    id: 'sg', name: 'Siege',
+    grid: [
+      'AAAABBBB..CC',
+      'AAAABBBB..CC',
+      'DD........CC',
+      'DD........CC',
+      'FF..GGGG..EE',
+      'FF..GGGG..EE',
+      'FF..GGGG..EE',
+      'FF..GGGG..EE',
+      '..........HH',
+      '..........HH',
+      'JJKKLLLLMMII',
+      'JJKKLLLLMMII'
+    ],
+    rooms: {
+      A: ['Bar', 'bar'], B: ['Corner Store', 'grocery'], C: ['Auto Shop', 'autoshop'], D: ['Pharmacy', 'pharmacy'], E: ['Police Box', 'police'],
+      F: ['Laundromat', 'laundromat'], G: ['Apartments', 'house'], H: ['Hardware Store', 'garage'], I: ['Church', 'church'],
+      J: ['Diner', 'diner'], K: ['Bookshop', 'house'], L: ['Warehouse', 'warehouse'], M: ['Pawn Shop', 'police']
+    },
+    doors: [[4, 5, 'N'], [7, 6, 'S'], [5, 4, 'W'], [6, 7, 'E'], [1, 2, 'S'], [1, 6, 'S'], [3, 10, 'W'], [3, 1, 'E'], [5, 10, 'W'],
+      [6, 1, 'E'], [8, 10, 'W'], [9, 11, 'S'], [10, 0, 'N'], [10, 2, 'N'], [10, 5, 'N'], [10, 8, 'N']]
+  };
+  const RIVER = {
+    id: 'rv', name: 'Riverside',
+    grid: [
+      'AAAABB..CCCC',
+      'AAAABB..CCCC',
+      'DDEEBB..FFFF',
+      '............',
+      '............',
+      '%%%%%%##%%%%',
+      '%%%%%%##%%%%',
+      '............',
+      '............',
+      'GGGG::..HHHH',
+      'GGGG::..HHHH',
+      'GGGG::..HHHH'
+    ],
+    rooms: {
+      A: ['Radio Station', 'office'], B: ['Ferry Office', 'office'], C: ['Boathouse Bar', 'bar'], D: ['Bait Shop', 'grocery'], E: ['Tackle Store', 'garage'],
+      F: ['Customs House', 'police'], G: ['Marina Garage', 'garage'], H: ['Fish Market', 'diner']
+    },
+    doors: [[1, 2, 'S'], [2, 2, 'S'], [2, 0, 'S'], [1, 5, 'E'], [1, 8, 'W'], [2, 9, 'S'], [2, 8, 'W'], [9, 1, 'N'], [10, 3, 'E'], [9, 9, 'N'], [10, 8, 'W']]
+  };
   C.ops = [
     {
       id: 'supply-run', name: 'Op 1 \u2014 Supply Run', size: [2, 2], tileSize: 4,
@@ -616,7 +699,83 @@
       ],
       breaches: [{ cell: [11, 3], active: true }, { cell: [11, 7], active: true }, { cell: [7, 11], active: true }, { cell: [0, 3], active: false, activateOnCrate: 1, note: 'Stairwell' }],
       loseOnAnyDeath: false
-    }, C.cutMap(NIGHT))
+    }, C.cutMap(NIGHT)),
+    Object.assign({
+      id: 'gridlock', name: 'Op 5 \u2014 Gridlock',
+      brief: 'Main street is jammed solid. Raid the Auto Shop, the Warehouse and the Pharmacy for supplies, then push through the wall of cars at the west end of main street to the EXIT. Cars are cover, roadblocks and bombs: use all three.',
+      tips: [
+        'Two cars are parked across both lanes at the west end of main street. Two scavengers braced on the east side of a car can push it out of the way (1 action each per push). A wreck still blocks, so don\u2019t blow them up.',
+        'Every car on the street has gas and most have alarms: one gunshot sets an alarm off (3 Racket). Sabotage one quietly (2 actions, Jun 1) or use the noise to pull the Hollow where you want them.',
+        'A car with gas blows up the moment it hits 0 HP, burning its zone and blasting the eight around it, diagonals included. Fire or a Molotov sets it off at once too. Check who is standing close before you pull the trigger.',
+        'A crowd is waiting in the south lot. Suck gas out of a car to spit a wick through them, or pour a trail from a gas can, then light it with any gunshot.',
+        'The Garage, the Tire Shop and the Auto Shop have gas cans; there\u2019s a full one on the Gas & Go forecourt. The Bar and the Liquor Store have Molotovs.',
+        'Taking the Warehouse crate opens a breach at the top of the north road.',
+        'Bonus: the Pawn Shop has a gun case.'
+      ],
+      start: [11, 0], exit: [4, 0],
+      crates: [[0, 7], [7, 11], [9, 11]], cratesNeeded: 3,
+      objectives: [{ type: 'stash', cell: [2, 0], name: 'gun case', reward: ['shotgun', 'rifle'] }],
+      cars: [
+        { cell: [4, 2], spot: 'W', gas: 2, alarm: false }, { cell: [5, 2], spot: 'W', gas: 1, alarm: false },
+        { cell: [2, 10], spot: 'C', gas: 3 }, { cell: [4, 7], spot: 'S', gas: 3 }, { cell: [5, 9], spot: 'C', gas: 3 },
+        { cell: [8, 4], spot: 'E', gas: 2 }, { cell: [11, 8], spot: 'C', gas: 3, alarm: false }
+      ],
+      items: [{ cell: [3, 11], item: 'gascan2' }],
+      spawns: [{ cell: [10, 9], mix: { shambler: 5, brute: 1 } }, { cell: [4, 9], mix: { shambler: 2 } }],
+      breaches: [{ cell: [4, 11], active: true }, { cell: [11, 5], active: true }, { cell: [0, 4], active: false, activateOnCrate: 1 }],
+      loseOnAnyDeath: false
+    }, C.cutMap(GRID)),
+    Object.assign({
+      id: 'the-siege', name: 'Op 6 \u2014 The Siege',
+      brief: 'A herd has your apartment block surrounded, flowing round and round the ring road. Both ways out are blocked: a barricade and a parked car on the north road, the same on the west road. Grab the supplies from the Bar and the Warehouse, then get out north. Open a road and the herd will take it too.',
+      tips: [
+        'The herd circles the block clockwise, 2 zones per Hollow phase. Guns do nothing to it. Fire and blasts take it apart: 1 per burning zone, 2 where a car goes up.',
+        'It hits you every time it moves on out of your zone, and wading in, through or out of it costs 2 actions. Read the numbers on the board: they show the hits coming next Hollow phase.',
+        'At a corner it turns toward a scavenger it sees within 3 zones down a road, or toward big Racket. Left alone, it goes straight. It only turns because the barricades and the cars stop it going straight out.',
+        'To open a road, burn its barricade (Molotov) and push its car aside: two scavengers braced on the ring side push it out into the side road. Open the west road and go quiet, and the herd flows out west and is gone.',
+        'Open doors are a risk: when the herd passes an open door with people seen or heard inside, some peel off into the building.',
+        'A blown car leaves a wreck that still blocks its lane. The herd squeezes past single file, but it won\u2019t leave by that lane.',
+        'The dead rise here. Put a fallen friend down (1 action) before the round after they died is over.',
+        'Bonus: Nell is hiding in the Church. The Hardware Store has two Molotovs stashed.'
+      ],
+      start: [5, 5], exit: [0, 9],
+      crates: [[0, 1], [11, 6]], cratesNeeded: 2,
+      objectives: [
+        { type: 'survivor', cell: [11, 11], who: 'nell' },
+        { type: 'stash', cell: [8, 11], name: 'tool chest', reward: ['molotov', 'molotov'] }
+      ],
+      barricades: [[1, 8], [9, 1]],
+      cars: [{ cell: [2, 9], spot: 'N', gas: 2 }, { cell: [8, 2], spot: 'W', gas: 2 }, { cell: [3, 6], spot: 'C', gas: 3, alarm: false }],
+      herd: { mode: 'board', cell: [2, 4], dir: 'E', size: 10, speed: 2 },
+      breaches: [{ cell: [9, 0], active: true }, { cell: [0, 8], active: false, activateOnCrate: 1 }],
+      loseOnAnyDeath: false
+    }, C.cutMap(SIEGE)),
+    Object.assign({
+      id: 'raised-bridge', name: 'Op 7 \u2014 The Raised Bridge',
+      brief: 'The bridge north is up and its controls are on the far bank. Get the generator running on this side, row Jun and a partner across, and lower the bridge: the EXIT stays shut until it has come down. Then get everyone over before what\u2019s coming up the south road gets there, grab the radio parts from the Radio Station and get out north.',
+      tips: [
+        'Lowering the bridge is an objective: the EXIT won\u2019t open until the bridge has come down, even if you raise it again afterwards.',
+        'The generator powers the bridge controls. It takes a gas can: 1 gas runs it for 3 rounds, and it makes 1 Racket a round while it runs. There\u2019s an empty can by the cars; siphon gas into it (1 action per gas), then pour it in.',
+        'The boat needs two aboard to row, 1 zone per action from either of them. You get in and out only at a dock, and it has no rope: once it\u2019s across, it stays there until two people row it back. Hollow can\u2019t follow you onto the water.',
+        'Lowering the bridge takes the terminal worked in 2 different rounds (Jun: 1 action, anyone else: 2). It comes down at the end of the second round.',
+        'The moment the bridge is down, a herd starts up the south road. It arrives 2 rounds later, heads for the bridge and crosses if it can. Raise the bridge behind you (1 working, it goes up at the end of the round) and it\u2019s stranded on the south bank. Anyone still on the bridge falls.',
+        'Jun has to come on this op: he works the controls fastest.',
+        'Bonus: Okafor is holed up in the Customs House on the far bank.'
+      ],
+      start: [8, 3], exit: [0, 7],
+      crates: [[0, 1]], cratesNeeded: 1, crateName: 'radio parts', bridgeGoal: true,
+      roster: { require: ['jun'] },
+      objectives: [{ type: 'survivor', cell: [2, 11], who: 'okafor' }],
+      cars: [{ cell: [7, 4], spot: 'C', gas: 3 }, { cell: [8, 10], spot: 'C', gas: 2 }, { cell: [10, 4], spot: 'C', gas: 3, alarm: false }],
+      items: [{ cell: [7, 5], item: 'gascan0' }],
+      generators: [[9, 5]],
+      terminals: [{ cell: [4, 8], bridge: 0 }],
+      boats: [[6, 1]], docks: [[7, 1], [4, 3]],
+      herd: { mode: 'enter', cell: [11, 6], dir: 'N', size: 10, speed: 3, trigger: { bridge: true } },
+      spawns: [{ cell: [3, 5], mix: { shambler: 2 } }, { cell: [4, 10], mix: { shambler: 1, sprinter: 1 } }],
+      breaches: [{ cell: [3, 11], active: true }, { cell: [8, 0], active: true }, { cell: [3, 0], active: false, activateOnCrate: 0 }],
+      loseOnAnyDeath: false
+    }, C.cutMap(RIVER))
   ];
 
   /* Retired ops, hidden from the op list; kept so older saved games still load. */

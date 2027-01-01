@@ -1,4 +1,4 @@
-/* Dead Zone — rules engine v0.19.0
+/* Dead Zone — rules engine v0.24.7
    Pure game logic: no DOM. Game state is plain JSON; every change goes through
    DZ.apply(state, action) or DZ.hollowStep(state). Dice come from a seeded RNG stored
    in the state, so a saved state replays identically (undo can't be used to re-roll),
@@ -67,6 +67,8 @@
         const id = (p.at[0] * B + r) * w + (p.at[1] * B + c);
         if (ch === '.') cells[id] = { t: 'street' };
         else if (ch === '=') cells[id] = { t: 'rail' };
+        else if (ch === '%') cells[id] = { t: 'water' };    // river: deep water, crossed by boat or bridge
+        else if (ch === '#') cells[id] = { t: 'bridge' };   // a lifting bridge deck: a gap when raised, a road when lowered
         else if (TERRAIN[ch]) cells[id] = { t: 'street', f: TERRAIN[ch] };
         else {
           const bid = i + ch;
@@ -127,6 +129,15 @@
     // Everything on all tracks together (older code and the map key read these).
     const cars = [].concat(...tracks.map(t => t.cars)), trainDoors = Object.assign({}, ...tracks.map(t => t.doors));
     const railDir = tracks.length ? tracks[0].dir : null, railEnds = tracks.length ? tracks[0].ends : [];
+    // Bridges: each joined run of bridge zones lifts and lowers as one.
+    const bridges = [];
+    cells.forEach((x, i) => {
+      if (x.t !== 'bridge' || x.bg != null) return;
+      const q = [i], zs = []; x.bg = bridges.length;
+      while (q.length) { const z = q.shift(); zs.push(z); const r = Math.floor(z / w), c = z % w;
+        [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].forEach(([R, Cc]) => { if (R < 0 || Cc < 0 || R >= h || Cc >= w) return; const n = R * w + Cc; if (cells[n].t === 'bridge' && cells[n].bg == null) { cells[n].bg = x.bg; q.push(n); } }); }
+      bridges.push({ cells: zs });
+    });
     // Corridors: each run of joined hall zones is one network. Like a building, it's sealed until a door into it opens.
     const halls = [];
     cells.forEach((x, i) => {
@@ -144,7 +155,7 @@
       }
       halls.push(net);
     });
-    return { w, h, cells, doors, buildings, tile: B, rail, railDir, cars, trainDoors, railEnds, tracks, crossings, halls };
+    return { w, h, cells, doors, buildings, tile: B, rail, railDir, cars, trainDoors, railEnds, tracks, crossings, halls, bridges };
   }
 
   // Which track a rail zone is on (old saves without track ids: everything is track 0).
@@ -198,6 +209,10 @@
       if (!trainHere(s, r)) return 'wall';
       return o.t === 'street' && o.f !== 'hall' && tdoor(r) ? 'door-open' : 'wall';
     }
+    // River and bridge zones: open to the outdoors (you can see across), walled off from buildings and corridors.
+    // Whether anyone can step onto them is walkable()'s business, not the edge's.
+    const wet = x => x.t === 'water' || x.t === 'bridge';
+    if (wet(A) || wet(B)) { const o = wet(A) ? B : A; return o.t === 'room' || o.f === 'hall' ? 'wall' : 'open'; }
     const d = m.doors[ek(a, b)];
     if (d) return d.open ? 'door-open' : 'door';
     // Halls (building corridors) are open to each other, walled off from the outdoors except through doors.
@@ -206,8 +221,15 @@
     return 'wall';
   }
   const edgePass = (s, a, b) => { const e = edge(s, a, b); return e === 'open' || e === 'door-open'; };
+  // Which way b lies from a (neighbours only).
+  const dirTo = (s, a, b) => { const w = s.map.w; return b === a - w ? 'N' : b === a + w ? 'S' : b === a + 1 ? 'E' : 'W'; };
+  // A car (or its wreck) parked against a zone's side blocks that edge like a wall, for movement only: sight passes.
+  const carEdge = (s, a, b) => (s.cars || []).find(c => !c.gone && ((c.cell === a && c.spot === dirTo(s, a, b)) || (c.cell === b && c.spot === dirTo(s, b, a))));
+  // River zones can't be walked; a bridge only while it's lowered. Validator/editor states have no bridges: treat them as down.
+  function bridgeDown(s, c) { const x = s.map.cells[c]; return !s.bridges || !s.bridges[x.bg] || s.bridges[x.bg].lowered; }
+  const walkable = (s, c) => { const x = s.map.cells[c]; return x.t !== 'water' && (x.t !== 'bridge' || bridgeDown(s, c)); };
   // Barricades block a zone completely until they're burned or battered down.
-  const passable = (s, a, b) => edgePass(s, a, b) && !barrAt(s, a) && !barrAt(s, b);
+  const passable = (s, a, b) => edgePass(s, a, b) && !barrAt(s, a) && !barrAt(s, b) && walkable(s, a) && walkable(s, b) && !carEdge(s, a, b);
 
   function neighbors(s, a) {
     const { w, h } = s.map, r = Math.floor(a / w), c = a % w, out = [];
@@ -306,6 +328,69 @@
     });
     if ((op.barricades || []).length && !Object.values(map.buildings).some(b => (K().loot[b.kind] || {}).items && K().loot[b.kind].items.molotov) && !objs.some(o => o.type === 'stash' && (o.reward || []).includes('molotov')))
       warns.push('Barricades need fire to burn, and nothing on this map gives out Molotovs (bars, garages, auto shops and diners do).');
+    // Objects: cars, items, generators, terminals, boats, docks, bridges, the herd, the roster.
+    const outdoor = c => { const x = map.cells[c]; return x.t === 'street'; };
+    const fk = { map };
+    const spots = {};
+    (op.cars || []).forEach((c, i) => {
+      const nm = 'Car ' + (i + 1);
+      if (!inb(c.cell)) return errors.push(nm + ' is off the map.');
+      const z = id(c.cell);
+      if (!outdoor(z) || map.cells[z].f === 'hall') errors.push(nm + ' must be outdoors (a road, lot, park, alley or platform).');
+      const k = z + (c.spot || 'C');
+      if (spots[k]) errors.push(nm + ' is parked on top of another car.');
+      spots[k] = 1;
+      if (inb(op.start) && z === id(op.start) && c.spot && c.spot !== 'C') warns.push(nm + ' blocks an edge of the start zone.');
+      if (inb(op.exit) && z === id(op.exit) && c.spot && c.spot !== 'C') warns.push(nm + ' blocks an edge of the EXIT zone.');
+    });
+    if ((op.cars || []).length > 1) {
+      const byTile = {};
+      op.cars.forEach(c => { if (inb(c.cell)) { const t = Math.floor(c.cell[0] / map.tile) + ',' + Math.floor(c.cell[1] / map.tile); byTile[t] = (byTile[t] || 0) + 1; } });
+      if (Object.values(byTile).some(n => n > 2)) warns.push('More than 2 cars in one tile: the streets get crowded fast.');
+    }
+    (op.items || []).forEach((it, i) => { if (!inb(it.cell)) errors.push('Item ' + (i + 1) + ' is off the map.'); else if (['water', 'rail'].includes(map.cells[id(it.cell)].t)) errors.push('Item ' + (i + 1) + ' is in the river or on the track.'); });
+    const water = map.cells.some(c => c.t === 'water');
+    (op.boats || []).forEach((b, i) => { if (!inb(b) || map.cells[id(b)].t !== 'water') errors.push('Boat ' + (i + 1) + ' must be on the river.'); else if (!(op.docks || []).some(d => inb(d) && neighbors(fk, id(d)).includes(id(b)))) errors.push('Boat ' + (i + 1) + ' must be tied up beside a dock: you can only get in from one.'); });
+    if ((op.boats || []).length && (op.docks || []).length < 2) warns.push('The boat needs a dock on each side of the river to be any use.');
+    if (op.bridgeGoal && !map.bridges.length) errors.push('Lowering the bridge is an objective, but there is no bridge on the map.');
+    if (op.bridgeGoal && map.bridges.length && !(op.terminals || []).some(t => t.bridge != null)) errors.push('Lowering the bridge is an objective, but no terminal controls it.');
+    (op.docks || []).forEach((d, i) => { if (!inb(d) || !outdoor(id(d))) errors.push('Dock ' + (i + 1) + ' must be on the bank (an outdoor zone).'); else if (!neighbors(fk, id(d)).some(n => map.cells[n].t === 'water')) errors.push('Dock ' + (i + 1) + ' has no river beside it.'); });
+    (op.generators || []).forEach((g, i) => { if (!inb(g) || ['water', 'rail', 'bridge'].includes(map.cells[id(g)].t)) errors.push('Generator ' + (i + 1) + ' must be on solid ground.'); });
+    (op.terminals || []).forEach((t, i) => {
+      const nm = 'Terminal ' + (i + 1);
+      if (!inb(t.cell) || ['water', 'rail', 'bridge'].includes(map.cells[id(t.cell)].t)) return errors.push(nm + ' must be on solid ground.');
+      if (t.bridge != null) { if (!map.bridges[t.bridge]) errors.push(nm + ' controls a bridge that isn\u2019t on the map.'); }
+      else if (!map.tracks[t.track || 0]) errors.push(nm + ' controls a track that isn\u2019t on the map.');
+    });
+    map.bridges.forEach((b, i) => {
+      if (!(op.terminals || []).some(t => t.bridge === i)) warns.push('Bridge ' + (i + 1) + ' has no terminal: it stays ' + (op.bridges && op.bridges[i] && op.bridges[i].lowered ? 'down' : 'up') + ' all op.');
+      else if (!(op.generators || []).length) warns.push('Bridge ' + (i + 1) + '\u2019s terminal needs power and there is no generator.');
+    });
+    if ((op.generators || []).length && !(op.cars || []).some(c => c.gas) && !(op.items || []).some(it => /^gascan[12]/.test(it.item)) && !Object.values(map.buildings).some(b => (K().loot[b.kind] || {}).items && K().loot[b.kind].items.gascan0))
+      warns.push('The generator needs gas: add a car with gas, a full gas can, or a garage to find a can in.');
+    if (water && !(op.boats || []).length && !map.bridges.length) warns.push('The river has no boat and no bridge: nothing crosses it.');
+    if (op.herd) {
+      const hd = op.herd;
+      if (!inb(hd.cell)) errors.push('The herd starts off the map.');
+      else {
+        const c = id(hd.cell), x = map.cells[c];
+        if (!(x.t === 'street' && !x.f) && x.t !== 'bridge') errors.push('The herd must start on a road (2-wide streets, not alleys, parks or lots).');
+        if ((hd.mode || 'enter') === 'enter') {
+          const e = hd.cell[0] === 0 ? 'S' : hd.cell[0] === h - 1 ? 'N' : hd.cell[1] === 0 ? 'E' : hd.cell[1] === w - 1 ? 'W' : null;
+          if (!e) warns.push('The herd enters from a zone that isn\u2019t on the map edge.');
+          else if (hd.dir && hd.dir !== e) warns.push('The herd enters heading out of the map. It should head ' + ({ N: 'north', S: 'south', E: 'east', W: 'west' })[e] + '.');
+        }
+        if (hd.trigger && hd.trigger.bridge && !map.bridges.length) errors.push('The herd waits for a bridge that isn\u2019t on the map.');
+        if (hd.trigger && hd.trigger.crate != null && !(op.crates || [])[hd.trigger.crate]) errors.push('The herd waits for a crate that isn\u2019t placed.');
+        if (hd.trigger && hd.trigger.obj != null && !objs[hd.trigger.obj]) errors.push('The herd waits for an objective that doesn\u2019t exist.');
+      }
+    }
+    if (op.roster) {
+      const ex = op.roster.exclude || [], req = op.roster.require || [];
+      req.forEach(r => { if (ex.includes(r)) errors.push((K().roster.concat(Object.values(K().npcs || {})).find(x => x.id === r) || { name: r }).name + ' is both required and excluded.'); });
+      objs.forEach(o => { if (o.type === 'survivor' && req.includes(o.who || 'okafor')) errors.push('A required scavenger is also the survivor you rescue.'); });
+      if (req.length > 6) errors.push('More than 6 required scavengers.');
+    }
     const need = op.cratesNeeded == null ? (op.crates || []).length : op.cratesNeeded;
     if (need > (op.crates || []).length) errors.push('The op needs ' + need + ' crates but only ' + (op.crates || []).length + ' are placed.');
     if (!need) warns.push('No crates needed: the EXIT is open from the first turn.');
@@ -431,7 +516,24 @@
     const tagLine = ['Guns', 'Meds', 'Fire'].filter(t => tags[t]).map(t => t.toLowerCase() + ' in ' + list([...tags[t]].slice(0, 3).map(the)));
     if (tagLine.length) tips.push('Worth searching: ' + tagLine.join('; ') + '.');
     if (op.loseOnAnyDeath) tips.push('Nobody can die on this one: a single death fails the op.');
-    return { brief: sent.join(' '), tips: tips.slice(0, 8) };
+    // the new objects, most important first; the herd's tip never says where it comes from
+    const mech = [];
+    if (op.herd && op.herd.cell) {
+      const hd = op.herd, tr = hd.trigger || {};
+      mech.push(hd.mode === 'board' ? 'A herd is already flowing through the streets. Guns do nothing to it; fire and blasts thin it. It hits you each time it moves on out of your zone.'
+        : 'A herd is coming' + (tr.bridge ? ' once the bridge comes down' : tr.crate != null ? ' once crate #' + (tr.crate + 1) + ' is taken' : tr.obj != null ? ' once ' + (OBJ_NAMES[((op.objectives || [])[tr.obj] || {}).type] || 'an objective') + ' ' + (tr.obj + 1) + ' is taken' : ' in round ' + (tr.round || 3)) + '. Arrows on the board show where, 2 rounds before. Guns do nothing to it; fire and blasts thin it.');
+    }
+    if (op.bridgeGoal) mech.push('Lowering the bridge is an objective: the EXIT stays shut until it has come down once.');
+    if (map.bridges.length) mech.push('The bridge is worked from its terminal' + ((op.generators || []).length ? ', which needs the generator running (1 gas from a can = 3 rounds)' : '') + '. Lowering it takes 2 rounds; raising it drops whatever is on it.');
+    if ((op.boats || []).length) mech.push('The boat needs two aboard to row (1 zone per action, from either of them). You get in and out only at a dock, and it stays wherever it was left. Hollow can\u2019t follow onto the water.');
+    if ((op.cars || []).length) {
+      const blocks = op.cars.filter(c => c.spot && c.spot !== 'C').length;
+      mech.push((op.cars.length === 1 ? 'A car' : op.cars.length + ' cars') + ' on the map' + (blocks ? ': ' + blocks + ' parked against an edge, blocking it until two of you push ' + (blocks === 1 ? 'it' : 'them') + ' aside' : '') + '. Shoot one with gas to 0 HP and it blows up on the spot, diagonals included: check who\u2019s close first. Suck gas out of one to spit a wick, then light it with a gunshot.');
+    }
+    if ((op.terminals || []).some(t => t.bridge == null)) mech.push('A train terminal can hold, call or send off the train, once a round.');
+    if ((op.roster || {}).require && op.roster.require.length) mech.push(list(op.roster.require.map(id => ((C.roster.find(r => r.id === id) || (C.npcs || {})[id]) || { name: id }).name)) + ' must come on this op.');
+    if (op.deadRise !== false && (op.herd || (op.cars || []).length)) mech.push('The dead rise: put a fallen friend down (1 action) before the round after they died is over.');
+    return { brief: sent.join(' '), tips: mech.concat(tips).slice(0, 9) };
   }
 
   /* ---------- Queries ---------- */
@@ -441,6 +543,9 @@
   const hollowMaxHp = type => K().hollows[type].hp || 1;
   const hollowHp = h => (h.hp == null ? hollowMaxHp(h.type) : h.hp);
   const cratesDone = s => s.crates.filter(c => c.taken).length >= s.cratesNeeded;
+  // A bridge objective: the EXIT stays shut until the bridge has come down once (raising it again later is fine).
+  const bridgeGoalDone = s => !s.bridgeGoal || (s.bridges || []).every(b => b.wasLowered);
+  const exitOpen = s => cratesDone(s) && bridgeGoalDone(s);
   const hollowsIn = (s, cell) => s.hollows.filter(h => h.cell === cell);
   const getScav = (s, id) => s.scav.find(x => x.id === id);
   const perkCount = (sc, p) => sc.perks.filter(x => x === p).length;
@@ -509,6 +614,7 @@
         { track: i, here: false, first: t.first || 1, chance: t.chance || 4, came: false, leaveAfter: null, roll: null, from: rt.from, to: rt.to, riders: t.hollow !== false, blocked: false };
     });
     s.barricades = (op.barricades || []).map(b => ({ cell: cid(b), hp: 4 }));
+    s.bridgeGoal = !!op.bridgeGoal;
     // Spawn points fire once. In a corridor: when a door into it first opens. In a room: when its building opens
     // (instead of that room's random draw). In the open, or anywhere already open at the start: on the board from turn one.
     s.spawns = (op.spawns || []).map(normSpawn).map(p => ({ cell: cid(p.cell), act: p.act, mix: p.mix, used: false, where: spawnWhere(s.map, cid(p.cell)) }));
@@ -524,12 +630,12 @@
       if (o.type === 'stash') x.bonus = true;
       return x;
     });
-    s.scav = o.picks.map(p => {
-      const r = C.roster.find(x => x.id === p.id);
+    s.scav = o.picks.filter(p => charDef(p.id)).map(p => {
+      const r = charDef(p.id);
       return { id: r.id, name: r.name, role: r.role, color: r.color, owner: p.owner, cell: cid(op.start),
         hp: C.heat.maxHp, xp: 0, hands: [r.gear[0] || null, r.gear[1] || null], pack: [null, null, null],
         perks: [r.start], used: 0, done: false, acted: false, freeUsed: {}, scavenged: false, reorg: false,
-        toughUsed: false, dead: false, escaped: false };
+        toughUsed: false, dead: false, escaped: false, brace: null, bank: 0, pour: null, boat: null };
     });
     // Deal the starter kit on top of signature gear: shuffled, round-robin from a random scavenger.
     s.kitDealt = {};
@@ -558,6 +664,18 @@
     s.surgeDeck = shuffle(s, surgeCards(s).map((_, i) => i)); s.surgeDiscard = [];
     s.queue = []; s.active = null; s.log = []; s.lastRoll = null; s.fx = []; s.bodies = [];
     s.brief = op.brief; s.tips = op.tips || []; s.kills = 0; s.loseOnAnyDeath = !!op.loseOnAnyDeath; s.result = null; s.hsteps = null;
+    // Objects and hazards. Cars sit at a spot in their zone: 'C' (centre, blocks nothing) or a side N/E/S/W (blocks that edge).
+    s.cars = (op.cars || []).map((c, i) => ({ id: i, cell: cid(c.cell), spot: c.spot || 'C', hp: c.sabotaged ? 1 : 4, gas: c.gas == null ? 3 : c.gas,
+      alarm: c.alarm !== false && !c.sabotaged, sabotaged: !!c.sabotaged, wreck: false, gone: false, burning: false, blowAt: null }));
+    s.items = (op.items || []).map((it, i) => ({ id: i, cell: cid(it.cell), item: it.item })); s.nItem = s.items.length;
+    s.gas = {}; s.nTrail = 1; s.fires = {};
+    s.deadRise = op.deadRise !== false;
+    s.bridges = (s.map.bridges || []).map((b, i) => ({ lowered: !!(op.bridges && op.bridges[i] && op.bridges[i].lowered), progress: 0, pending: null, worked: -1 }));
+    s.gens = (op.generators || []).map((g, i) => ({ id: i, cell: cid(g), fuel: 0 }));
+    s.terminals = (op.terminals || []).map((t, i) => ({ id: i, cell: cid(t.cell), track: t.track, bridge: t.bridge, used: -1 }));
+    s.boats = (op.boats || []).map((b, i) => ({ id: i, cell: cid(b.cell || b) }));
+    s.docks = (op.docks || []).map(cid);
+    s.herd = null; s.herd = newHerd(s, op);
     log(s, op.name + ' begins. ' + op.brief, 'sys');
     const dealt = Object.keys(s.kitDealt).map(id => getScav(s, id).name + ': ' + s.kitDealt[id].map(g => C.gear[g].name).join(' + ')).join('; ');
     if (dealt) log(s, 'Starter kit dealt \u2014 ' + dealt + '.', 'loot');
@@ -589,7 +707,8 @@
     }
   }
 
-  function wound(s, sc, fromHollow) {
+  function wound(s, sc, fromHollow, opts) {
+    opts = opts || {};
     if (sc.dead) return;
     if (fromHollow && has(sc, 'tough') && !sc.toughUsed) {
       sc.toughUsed = true;
@@ -600,12 +719,23 @@
     s.fx.push({ kind: 'wound', sid: sc.id, cell: sc.cell });
     if (sc.hp <= 0) {
       sc.dead = true;
-      // The body stays where they fell, carrying everything they had. Teammates can search it.
-      const items = inventory(sc).filter(Boolean);
-      (s.bodies = s.bodies || []).push({ sid: sc.id, name: sc.name, cell: sc.cell, items });
-      sc.hands = [null, null]; sc.pack = [null, null, null];
-      const left = living(s).length;
-      log(s, sc.name + ' is dragged down by the Hollow.' + (items.length ? ' Their gear lies with the body.' : '') + (left && !s.loseOnAnyDeath ? ' ' + left + ' scavenger' + (left > 1 ? 's' : '') + ' left.' : ''), 'death');
+      // The body stays where they fell, carrying everything they had. Teammates can search it. Unless it's put
+      // down, it rises as a Fallen at the end of the next round. Fire burns the body (the gear survives);
+      // the herd swallows body and gear, and the Fallen rides at its tail.
+      const items = inventory(sc).filter(Boolean), r = charDef(sc.id);
+      sc.hands = [null, null]; sc.pack = [null, null, null]; sc.brace = null; sc.pour = null;
+      const left = living(s).length, tail = left && !s.loseOnAnyDeath ? ' ' + left + ' scavenger' + (left > 1 ? 's' : '') + ' left.' : '';
+      if (opts.herd && s.herd && s.herd.state === 'moving') {
+        s.herd.riders.push({ sid: sc.id, name: sc.name, items, trace: r && K().fallenTraces[r.start] ? r.start : null });
+        s.herd.hp++;
+        log(s, sc.name + ' is swallowed by the herd.' + tail, 'death');
+      } else if (opts.fire) {
+        (s.bodies = s.bodies || []).push({ sid: sc.id, name: sc.name, cell: sc.cell, items, downed: true, burned: true });
+        log(s, sc.name + ' burns.' + (items.length ? ' Their gear survives the fire.' : '') + tail, 'death');
+      } else {
+        (s.bodies = s.bodies || []).push({ sid: sc.id, name: sc.name, cell: sc.cell, items, died: s.round, downed: !s.deadRise });
+        log(s, sc.name + ' is dragged down by the Hollow.' + (items.length ? ' Their gear lies with the body.' : '') + (s.deadRise ? ' Put the body down, or they rise at the end of next round.' : '') + tail, 'death');
+      }
       if (s.active === sc.id) s.active = null;
       if (s.loseOnAnyDeath) lose(s, sc.name + ' died. The op has failed.');
       else if (!living(s).length) { if (s.scav.some(x => x.escaped)) finishOp(s); else lose(s, 'Every scavenger has fallen.'); }
@@ -677,7 +807,7 @@
       if (aboard.length) { const m = Math.min(...aboard.map(c => dist[c])), near = aboard.filter(c => dist[c] === m); return near[ri(s, near.length)]; }
     }
     const cells = new Set(living(s).map(x => x.cell));
-    let pool = [...cells].filter(c => los(s, h.cell, c) >= 0);
+    let pool = [...cells].filter(c => los(s, h.cell, c) >= 0 && dist[c] < Infinity);
     if (!pool.length) {
       pool = [];
       for (const c in s.racket) if (s.racket[c] > 0) pool.push(+c);
@@ -697,7 +827,8 @@
   function hollowAct(s, h) {
     if (s.phase === 'lost') return;
     if (!s.hollows.includes(h)) return;
-    const here = scavIn(s, h.cell);
+    if (h.type === 'fallen') { fallenAct(s, h); hollowBurn(s, h); return; }
+    const here = scavIn(s, h.cell).filter(x => x.boat == null);
     if (here.length) {
       const v = pickVictim(s, here);
       log(s, 'A ' + K().hollows[h.type].name + ' attacks ' + v.name + '.', 'hurt');
@@ -719,22 +850,31 @@
         const dist = bfs(s, t);
         opts = openNeighbors(s, h.cell).filter(n => dist[n] === dist[h.cell] - 1);
       }
-      if (opts.length) { h.cell = opts[ri(s, opts.length)]; return; }
+      if (opts.length) { h.cell = opts[ri(s, opts.length)]; hollowBurn(s, h); return; }
     }
     // No open way to anyone: batter at a barricade in the way.
-    if (!(s.barricades || []).length) return;
+    if (!(s.barricades || []).length && !(s.cars || []).some(c => !c.gone && c.spot !== 'C')) return;
     const thru = bfsThru(s, h.cell), tgt = t != null && thru[t] < Infinity ? t
       : living(s).map(x => x.cell).concat(Object.keys(s.racket).filter(c => s.racket[c] > 0).map(Number)).filter(c => thru[c] < Infinity).sort((a, b) => thru[a] - thru[b])[0];
     if (tgt == null) return;
     const back = bfsThru(s, tgt);
-    const step = neighbors(s, h.cell).filter(n => edgePass(s, h.cell, n) && back[n] === back[h.cell] - 1);
+    const step = neighbors(s, h.cell).filter(n => edgePass(s, h.cell, n) && walkable(s, n) && !carEdge(s, h.cell, n) && back[n] === back[h.cell] - 1);
     const bar = step.map(n => barrAt(s, n)).find(Boolean);
     if (bar) {
       const dmg = { brute: 2, behemoth: 4 }[h.type] || 1;
       bar.hp -= dmg;
       if (bar.hp <= 0) { s.barricades = s.barricades.filter(b => b !== bar); log(s, 'A ' + K().hollows[h.type].name + ' smashes through a barricade!', 'warn'); s.fx.push({ kind: 'breach', cell: bar.cell }); }
       else log(s, 'A ' + K().hollows[h.type].name + ' batters a barricade (' + bar.hp + ' of 4 left).', 'warn');
-    } else if (step.length) h.cell = step[ri(s, step.length)];
+    } else if (step.length) { h.cell = step[ri(s, step.length)]; hollowBurn(s, h); }
+    else {
+      // a car (or wreck) parked across the way: batter it like a barricade
+      const car = neighbors(s, h.cell).filter(n => edgePass(s, h.cell, n) && back[n] === back[h.cell] - 1).map(n => carEdge(s, h.cell, n)).find(Boolean);
+      if (car) { log(s, 'A ' + K().hollows[h.type].name + ' batters a ' + (car.wreck ? 'wreck' : 'car') + '.', 'warn'); carHit(s, car, { brute: 2, behemoth: 4 }[h.type] || 1, {}); }
+    }
+  }
+  // A Hollow that walks into a burning zone dies in it.
+  function hollowBurn(s, h) {
+    if (s.fires && s.fires[h.cell] && s.hollows.includes(h)) { log(s, 'A ' + K().hollows[h.type].name + ' stumbles into the flames.', 'kill'); killHollows(s, [h], null); }
   }
   /* A sealed corridor wakes when its first door opens: every spawn point placed in it (op.spawns) draws a
      surge. A corridor without spawn points stays quiet. */
@@ -780,7 +920,7 @@
     const dist = new Array(s.map.cells.length).fill(Infinity);
     dist[from] = 0;
     const q = [from];
-    while (q.length) { const x = q.shift(); for (const n of neighbors(s, x)) if (dist[n] === Infinity && edgePass(s, x, n)) { dist[n] = dist[x] + 1; q.push(n); } }
+    while (q.length) { const x = q.shift(); for (const n of neighbors(s, x)) if (dist[n] === Infinity && edgePass(s, x, n) && walkable(s, n)) { dist[n] = dist[x] + 1; q.push(n); } }
     return dist;
   }
 
@@ -789,20 +929,32 @@
     s.fx = [];
     if (s.phase !== 'hollows') return null;
     if (!s.hsteps) {
+      herdArrive(s);
+      (s.gens || []).forEach(g => { if (g.fuel > 0) s.racket[g.cell] = (s.racket[g.cell] || 0) + 1; });
       s.hsteps = ['act', 'sprint'];
+      if (s.herd && s.herd.state === 'moving') {
+        Object.assign(s.herd, { moved: 0, battered: false, burnt: {}, stalled: false });
+        for (let i = 0; i < s.herd.speed; i++) s.hsteps.push('herd');
+        s.hsteps.push('herdend');
+      }
       s.breaches.forEach((b, i) => { if (b.active && (s.map.cells[b.cell].t !== 'rail' || trainHere(s, b.cell))) s.hsteps.push('spawn:' + i); });
+      if ((s.cars || []).some(c => c.burning && !c.gone && c.blowAt <= s.round)) s.hsteps.push('blow');
       s.hsteps.push('end');
       s.scav.forEach(x => { x.toughUsed = false; });
       log(s, 'The Hollow move.', 'round');
     }
     const step = s.hsteps.shift();
     if (step === 'act') s.hollows.slice().forEach(h => hollowAct(s, h));
-    else if (step === 'sprint') s.hollows.filter(h => h.type === 'sprinter').forEach(h => hollowAct(s, h));
+    else if (step === 'sprint') s.hollows.filter(h => h.type === 'sprinter' || h.trace === 'sprint').forEach(h => hollowAct(s, h));
+    else if (step === 'herd') herdStep(s);
+    else if (step === 'herdend') herdEnd(s);
+    else if (step === 'blow') (s.cars || []).filter(c => c.burning && !c.gone && c.blowAt <= s.round).forEach(c => explodeCar(s, c, {}));
     else if (step.startsWith('spawn:')) {
       const b = s.breaches[+step.split(':')[1]];
       s.fx.push({ kind: 'breach', cell: b.cell });
       resolveSurge(s, b.cell, false);
     } else if (step === 'end') endRound(s);
+    cleanBraces(s);
     if (s.phase === 'lost') s.hsteps = null;
     return step;
   }
@@ -833,6 +985,7 @@
     }
     let comes = false;
     if (t.blocked) { t.blocked = false; comes = true; }
+    else if (t.called) { comes = true; t.called = false; }
     else if (!t.came) comes = due;
     else { const d = d6(s); t.roll = d; comes = d >= t.chance; log(s, (many ? tk.name.replace(/^./, c => c.toUpperCase()) + ' train' : 'Train') + ' check: rolled ' + d + (comes ? ' \u2014 a train is coming in.' : ' \u2014 no train yet (needs ' + t.chance + '+).')); }
     if (!comes) return;
@@ -857,6 +1010,14 @@
   function endRound(s) {
     s.hsteps = null;
     trainTick(s);
+    bridgeTick(s);
+    // Bodies nobody put down rise as Fallen at the end of the round after the death.
+    if (s.deadRise) (s.bodies || []).filter(b => !b.downed && !b.burned && b.died != null && s.round >= b.died + 1).forEach(b => riseFallen(s, b));
+    // A medic's Fallen patches up a wounded Hollow in its zone.
+    s.hollows.filter(h => h.trace === 'medic').forEach(m => { const w = s.hollows.find(h => h !== m && h.cell === m.cell && hollowHp(h) < hollowMaxHp(h.type)); if (w) w.hp = hollowHp(w) + 1; });
+    s.hollows.forEach(h => { h.toughUsed = false; });
+    Object.keys(s.fires || {}).forEach(c => { if (s.fires[c] <= s.round) delete s.fires[c]; });
+    (s.gens || []).forEach(g => { if (g.fuel > 0) { g.fuel--; if (!g.fuel) log(s, 'The generator sputters and dies.', 'warn'); } });
     // Regenerating Hollow (content flag) shrug off their wounds between rounds.
     const healed = s.hollows.filter(h => K().hollows[h.type].regen && hollowHp(h) < hollowMaxHp(h.type));
     healed.forEach(h => { h.hp = hollowMaxHp(h.type); });
@@ -865,10 +1026,11 @@
     s.round++;
     s.point = (s.point + 1) % s.players.length;
     s.turn = 0;
-    s.scav.forEach(x => { x.used = 0; x.done = !!x.escaped; x.acted = false; x.freeUsed = {}; x.scavenged = false; x.reorg = false; });
+    s.scav.forEach(x => { x.used = 0; x.done = !!x.escaped; x.acted = false; x.freeUsed = {}; x.scavenged = false; x.reorg = false; x.bank = 0; });
     s.active = null;
     s.phase = 'players';
     log(s, roundMsg(s), 'round');
+    if (s.herd && s.herd.state === 'due' && s.round === s.herd.due - 2) log(s, 'A herd is coming! It reaches the map in 2 rounds. Get off the roads or get ready.', 'warn');
     skipEmptyPlayers(s);
   }
 
@@ -925,12 +1087,15 @@
 
   function moveTargets(s, sc) {
     const out = [];
-    const extra = has(sc, 'slippery') ? 0 : hollowsIn(s, sc.cell).length;
-    const c = cost(sc, 1 + extra, 'freeMove');
+    if (sc.boat != null) return out;
+    const slip = has(sc, 'slippery'), extra = slip ? 0 : hollowsIn(s, sc.cell).length, hz = herdZones(s);
+    // Wading into, through or out of the herd costs 2 actions (Slippery: 1).
+    const base = n => (hz.includes(sc.cell) || hz.includes(n) ? (slip ? 1 : 2) + extra : 1 + extra);
     openNeighbors(s, sc.cell).forEach(n => {
-      out.push({ cell: n, cost: c.n });
-      if (has(sc, 'sprint') && !hollowsIn(s, n).length)
-        openNeighbors(s, n).forEach(m => { if (m !== sc.cell && !out.some(o => o.cell === m)) out.push({ cell: m, cost: c.n, via: n }); });
+      const c = cost(sc, base(n), 'freeMove');
+      out.push({ cell: n, cost: c.n, fire: !!(s.fires && s.fires[n]) });
+      if (has(sc, 'sprint') && !hollowsIn(s, n).length && !hz.includes(n) && !hz.includes(sc.cell) && !(s.fires && s.fires[n]))
+        openNeighbors(s, n).forEach(m => { if (m !== sc.cell && !out.some(o => o.cell === m) && !hz.includes(m)) out.push({ cell: m, cost: c.n, via: n, fire: !!(s.fires && s.fires[m]) }); });
     });
     return out.filter(o => o.cost <= actionsLeft(sc));
   }
@@ -959,12 +1124,37 @@
     s.map.cells.forEach((_, c) => {
       const d = los(s, sc.cell, c);
       if (d < w.range[0] || d > w.range[1] || d < 0) return;
+      if (w.fire) { if (burnable(s, c)) out.push(c); return; }
       if (!w.lure && !hollowsIn(s, c).length) return;
-      if (w.fire && scavIn(s, c).length) return;
       out.push(c);
     });
     if (w.fire) (s.barricades || []).forEach(b => { const d = fireReach(s, sc.cell, b.cell); if (d >= w.range[0] && d <= w.range[1] && d >= 0 && !out.includes(b.cell)) out.push(b.cell); });
     return out;
+  }
+
+  // Worth throwing fire at: Hollow, a car with gas, gas, a gas can, the herd, a barricade.
+  const burnable = (s, c) => hollowsIn(s, c).length || carAt(s, c).some(x => !x.wreck && x.gas > 0) || (s.gas && s.gas[c] != null) ||
+    (s.items || []).some(it => it.cell === c && canGas(it.item) > 0) || herdZones(s).includes(c) || !!barrAt(s, c);
+  // Shooting objects: cars, dropped gas cans with gas, gas trails. Any gun, in range and sight; your own zone too.
+  function objTargets(s, sc, hand) {
+    const wid = sc.hands[hand], w = wid && gear(wid);
+    if (!w || w.kind !== 'ranged' || w.fire || w.lure) return [];
+    if (cost(sc, 1, 'freeRanged').n > actionsLeft(sc)) return [];
+    const ok = c => { const d = los(s, sc.cell, c); return d >= 0 && d >= w.range[0] && d <= w.range[1]; };
+    const out = [];
+    (s.cars || []).forEach(c => { if (!c.gone && !c.wreck && !c.burning && ok(c.cell)) out.push({ kind: 'car', id: c.id, cell: c.cell }); });
+    (s.items || []).forEach(it => { if (canGas(it.item) > 0 && ok(it.cell)) out.push({ kind: 'can', id: it.id, cell: it.cell }); });
+    Object.keys(s.gas || {}).map(Number).forEach(c => { if (ok(c)) out.push({ kind: 'gas', cell: c }); });
+    return out;
+  }
+  function rollShot(s, sc, hand) {
+    const wid = sc.hands[hand], w = gear(wid), dual = w.dual && sc.hands[0] === wid && sc.hands[1] === wid;
+    const dice = (w.dice + perkCount(sc, 'rangedDie')) * (dual ? 2 : 1), need = Math.max(2, w.acc - (has(sc, 'steadyAim') ? 1 : 0));
+    let rolls = []; for (let i = 0; i < dice; i++) rolls.push(d6(s));
+    let first = null;
+    if (has(sc, 'lucky') && rolls.some(r => r < need)) { first = rolls.slice(); rolls = rolls.map(r => (r < need ? d6(s) : r)); }
+    const hits = rolls.filter(r => r >= need).length;
+    return { weapon: w.name + (dual ? ' \u00d72' : ''), dual, dice, baseDice: w.dice, rolls, first, need, baseNeed: w.acc, dmg: w.dmg, baseDmg: w.dmg, hits, misses: dice - hits };
   }
 
   // How far a Molotov thrown at a barricade travels: a straight clear line, and it can be lobbed over the track's edge.
@@ -1020,9 +1210,50 @@
       lootOk: !H && left >= 1,
       lootWhy: H ? 'Clear the Hollow out of this zone first' : left < 1 ? 'No actions left' : '',
       reorgCost: sc.reorg ? 0 : 1,
-      escape: sc.cell === s.exit && cratesDone(s) && !H,
-      escapeWhy: sc.cell !== s.exit ? '' : !cratesDone(s) ? 'Take all ' + s.cratesNeeded + ' crates first' : H ? 'Clear the Hollow off the EXIT first' : ''
+      obj: objOptions(s, sc, left, H),
+      hollowsHere: H,
+      escape: sc.cell === s.exit && exitOpen(s) && !H,
+      escapeWhy: sc.cell !== s.exit ? '' : !cratesDone(s) ? 'Take all ' + s.cratesNeeded + ' crates first' : !bridgeGoalDone(s) ? 'Lower the bridge first' : H ? 'Clear the Hollow off the EXIT first' : ''
     };
+  }
+
+  // Everything the new objects let this scavenger do right now, for the action bar.
+  function objOptions(s, sc, left, H) {
+    const here = carAt(s, sc.cell).filter(c => !c.wreck && !c.burning), inv = inventory(sc);
+    const cans = SLOTS.filter(k => isCan(slotGet(sc, k)));
+    const o = {
+      shoot: [0, 1].map(h => ({ hand: h, targets: objTargets(s, sc, h) })).filter(x => x.targets.length),
+      cars: here.map(c => ({ id: c.id, spot: c.spot, gas: c.gas, hp: c.hp, alarm: c.alarm, sabotaged: c.sabotaged,
+        sides: braceSides(c), braced: !!(sc.brace && sc.brace.car === c.id) })),
+      brace: sc.brace ? { car: sc.brace.car, side: sc.brace.side } : null,
+      push: null,
+      sabotageCost: has(sc, 'locksmith') ? 1 : 2,
+      melee: [0, 1].filter(h => { const w = sc.hands[h] && gear(sc.hands[h]); return w && w.kind === 'melee'; }),
+      cans: cans.map(k => ({ slot: k, gas: canGas(slotGet(sc, k)), hand: k[0] === 'h' })),
+      pouring: sc.pour ? sc.pour.left : 0,
+      items: (s.items || []).filter(it => it.cell === sc.cell).map(it => ({ id: it.id, item: it.item })),
+      bodiesUp: (s.bodies || []).filter(b => b.cell === sc.cell && !b.downed).map(b => ({ sid: b.sid, name: b.name })),
+      pick: has(sc, 'locksmith') ? lockedDoorsNear(s, sc) : [],
+      terminals: (s.terminals || []).filter(t => t.cell === sc.cell).map(t => {
+        const n = has(sc, 'locksmith') ? 1 : 2, used = t.used === s.round;
+        if (t.bridge != null) { const br = s.bridges[t.bridge] || {}; return { id: t.id, bridge: true, cost: n, used, power: powered(s), lowered: !!br.lowered, pending: br.pending, progress: br.progress || 0 }; }
+        const tr = (s.trains || []).find(x => x.track === t.track) || { none: true };
+        return { id: t.id, track: t.track, cost: n, used, none: !!tr.none, here: !!tr.here, called: !!tr.called };
+      }),
+      gens: (s.gens || []).filter(g => g.cell === sc.cell).map(g => ({ id: g.id, fuel: g.fuel })),
+      boats: (s.boats || []).filter(b => sc.boat == null && neighbors(s, sc.cell).includes(b.cell) && (s.docks || []).includes(sc.cell)).map(b => ({ id: b.id, full: boatCrew(s, b).length >= 2 })),
+      inBoat: sc.boat != null ? { id: sc.boat, rows: neighbors(s, s.boats[sc.boat].cell).filter(n => s.map.cells[n].t === 'water' && !s.boats.some(o => o.cell === n)),
+        land: neighbors(s, s.boats[sc.boat].cell).filter(n => (s.docks || []).includes(n) && walkable(s, n) && edge(s, s.boats[sc.boat].cell, n) === 'open' && !barrAt(s, n)),
+        crew: boatCrew(s, s.boats[sc.boat]).length,
+        pool: boatCrew(s, s.boats[sc.boat]).reduce((t, y) => t + (y === sc ? actionsLeft(y) : poolOf(s, y)), 0) } : null,
+      rope: []
+    };
+    if (sc.brace) {
+      const c = getCar(s, sc.brace.car), crew = c ? pushersOf(s, c, sc.brace.side).filter(x => x !== sc && poolOf(s, x) > 0).slice(0, 2) : [];
+      o.push = { dir: OPP[sc.brace.side], crew: crew.map(x => ({ name: x.name, left: poolOf(s, x) })), spots: crew.length >= 2 ? 2 : 1,
+        ok: !!(c && crew.length && !H && left >= 1 && pushDest(s, c, OPP[sc.brace.side])) };
+    }
+    return o;
   }
 
   /* ---------- Combat ---------- */
@@ -1033,7 +1264,7 @@
     if (w.lure) return { lure: true, order: [], total: 0, friends: [] };
     if (w.fire && barrAt(s, target)) return { barricade: true, fire: true, order: [], total: 0, friends: [] };
     const melee = w.kind === 'melee', dmg = (w.dmg || 0) + (melee ? perkCount(sc, 'meleeDmg') : 0);
-    const list = hollowsIn(s, target).slice().sort((a, b) => C.hollows[a.type].hitOrder - C.hollows[b.type].hitOrder || hollowHp(a) - hollowHp(b) || a.id - b.id);
+    const list = hollowsIn(s, target).slice().sort((a, b) => hitOrd(a) - hitOrd(b) || hollowHp(a) - hollowHp(b) || a.id - b.id);
     const per = h => (w.fire || dmg >= C.hollows[h.type].tough) ? 1 : Math.ceil(hollowHp(h) / Math.max(1, dmg));
     return { fire: !!w.fire, dmg, order: list.map(h => ({ type: h.type, hp: hollowHp(h), max: hollowMaxHp(h.type), hits: per(h) })),
       total: w.fire ? 1 : list.reduce((n, h) => n + per(h), 0), friends: scavIn(s, target).filter(x => x.id !== sc.id).map(x => x.name) };
@@ -1065,6 +1296,7 @@
       // One hit on one Hollow: kill outright if damage >= toughness, otherwise chip HP (and kill at 0).
       const strike = h => {
         const T = C.hollows[h.type], before = hollowHp(h);
+        if (h.trace === 'tough' && !h.toughUsed) { h.toughUsed = true; return; }
         if (dmg >= T.tough || before - dmg <= 0) { h.hp = 0; kills.push(h); left.splice(left.indexOf(h), 1); if (chips[h.id]) chips[h.id].to = 0; return; }
         h.hp = before - dmg;
         (chips[h.id] = chips[h.id] || { type: h.type, from: before }).to = h.hp;
@@ -1074,12 +1306,14 @@
         const pref = ['behemoth', 'sprinter', 'brute', 'shambler'];
         for (let i = 0; i < hits; i++) {
           if (!left.length) { spare++; continue; }
+          const fl = left.find(h => h.type === 'fallen');   // melee goes for the Fallen first: it's the one grabbing you
+          if (fl) { strike(fl); continue; }
           const dies = left.filter(h => dmg >= C.hollows[h.type].tough || hollowHp(h) <= dmg).sort((a, b) => pref.indexOf(a.type) - pref.indexOf(b.type));
           strike(dies[0] || left.slice().sort((a, b) => hollowHp(a) - hollowHp(b))[0]);
         }
       } else {
         // Ranged follows the hit order; within a rank, the most wounded first.
-        const ord = () => left.sort((a, b) => C.hollows[a.type].hitOrder - C.hollows[b.type].hitOrder || hollowHp(a) - hollowHp(b) || a.id - b.id);
+        const ord = () => left.sort((a, b) => hitOrd(a) - hitOrd(b) || hollowHp(a) - hollowHp(b) || a.id - b.id);
         for (let i = 0; i < hits; i++) {
           if (!left.length) { spare++; continue; }
           ord(); strike(left[0]);
@@ -1103,7 +1337,7 @@
     R.remaining = hollowsIn(s, target).length - kills.length;
     s.lastRoll = R;
     let xp = 0;
-    kills.forEach(k => { xp += C.hollows[k.type].heat; s.fx.push({ kind: 'kill', cell: k.cell, type: k.type }); });
+    kills.forEach(k => { xp += C.hollows[k.type].heat; s.fx.push({ kind: 'kill', cell: k.cell, type: k.type }); if (k.type === 'fallen') fallenDrops(s, k); });
     s.kills = (s.kills || 0) + kills.length;
     s.hollows = s.hollows.filter(h => !kills.includes(h));
     if (w.loud) addRacket(s, sc.cell);
@@ -1112,10 +1346,572 @@
   }
   function addRacket(s, cell) { s.racket[cell] = (s.racket[cell] || 0) + 1; }
 
+  /* =====================================================================
+     Objects and hazards: cars, gas, fire, the Fallen, terminals, bridges,
+     generators and boats. The herd has its own section below.
+     ===================================================================== */
+  const carAt = (s, cell) => (s.cars || []).filter(c => !c.gone && c.cell === cell);
+  const getCar = (s, id) => (s.cars || []).find(c => c.id === id && !c.gone);
+  const canGas = id => (K().gear[id] || {}).gas;           // a gas can's fill, undefined for anything else
+  const isCan = id => /^gascan\d$/.test(id || '');
+  const hitOrd = h => (h.trace === 'steadyAim' ? 1 : K().hollows[h.type].hitOrder);
+  // The zones around a zone that a blast reaches: the 4 beside it, and the 4 diagonals too. Walls and closed
+  // doors stop it; a diagonal is reached if the blast can get there round either corner.
+  function blastRing(s, cell) {
+    const side = neighbors(s, cell).filter(n => edgePass(s, cell, n)), W = s.map.w, H = s.map.h;
+    const r = Math.floor(cell / W), c = cell % W, out = side.slice();
+    [[-1, -1], [-1, 1], [1, -1], [1, 1]].forEach(([dr, dc]) => {
+      const rr = r + dr, cc = c + dc;
+      if (rr < 0 || cc < 0 || rr >= H || cc >= W) return;
+      const dg = rr * W + cc;
+      if (side.some(a => neighbors(s, a).includes(dg) && edgePass(s, a, dg))) out.push(dg);
+    });
+    return out;
+  }
+  const powered = s => (s.gens || []).some(g => g.fuel > 0);
+  const boatCrew = (s, b) => s.scav.filter(x => !x.dead && !x.escaped && x.boat === b.id);
+  const isLand = (s, c) => { const x = s.map.cells[c]; return x.t === 'street' && x.f !== 'hall'; };
+
+  // One point of damage (or more) on a Hollow: true if it dies. Damage at or above its toughness kills outright.
+  function hitHollow(s, h, dmg) {
+    const T = K().hollows[h.type];
+    if (h.trace === 'tough' && !h.toughUsed) { h.toughUsed = true; return false; }
+    const hp = hollowHp(h);
+    if (dmg >= T.tough || hp - dmg <= 0) { h.hp = 0; return true; }
+    h.hp = hp - dmg;
+    return false;
+  }
+
+  // Remove dead Hollow: Heat to whoever killed them; a Fallen drops its gear.
+  function killHollows(s, list, by) {
+    if (!list.length) return;
+    let xp = 0;
+    list.forEach(h => {
+      xp += K().hollows[h.type].heat;
+      s.fx.push({ kind: 'kill', cell: h.cell, type: h.type });
+      if (h.type === 'fallen') fallenDrops(s, h);
+    });
+    s.kills = (s.kills || 0) + list.length;
+    s.hollows = s.hollows.filter(h => !list.includes(h));
+    if (by && xp && !by.dead) gainHeat(s, by, xp);
+  }
+  function fallenDrops(s, h) {
+    const items = (h.items || []).slice();
+    if (h.trace === 'scrounger') {
+      for (let i = 0; i < 8; i++) { const x = drawLoot(s, lootTable('warehouse').items); if (x !== 'ambush') { items.push(x); break; } }
+    }
+    (s.bodies = s.bodies || []).push({ sid: h.sid, name: h.name, cell: h.cell, items, downed: true });
+    log(s, 'The Fallen ' + h.name + ' goes down for good.' + (items.length ? ' Their gear lies where they fell.' : ''), 'kill');
+  }
+
+  /* ---------- Fire ---------- */
+  /* Fire in a zone: every Hollow there dies, scavengers take 2 wounds (a death in fire leaves no body, though the
+     gear survives), barricades burn away, gas there lights, cars with gas light their fuse (or blow at once if a
+     Molotov hit them: ctx.instant), bodies burn so they never rise, and the herd loses ground. */
+  function burnZone(s, cell, ctx) {
+    ctx = ctx || {};
+    const by = ctx.by || null;
+    // A Molotov on a car with gas: the explosion is the fire in this zone (no second helping of flames).
+    if (ctx.instant) { const car = carAt(s, cell).find(c => !c.wreck && !c.burning && c.gas > 0 && c.id !== ctx.skipCar); if (car) { explodeCar(s, car, { by, duck: ctx.thrower }); return; } }
+    s.fx.push({ kind: 'fire', cell });
+    if (s.gas && s.gas[cell] != null) lightTrail(s, s.gas[cell], ctx);
+    killHollows(s, hollowsIn(s, cell), by);
+    scavIn(s, cell).forEach(x => {
+      if (ctx.duck === x.id) return;
+      wound(s, x, false, { fire: true });
+      if (!x.dead) wound(s, x, false, { fire: true });
+    });
+    const bar = barrAt(s, cell);
+    if (bar) { s.barricades = s.barricades.filter(b => b !== bar); log(s, 'The barricade burns down.', 'warn'); }
+    (s.bodies || []).forEach(b => { if (b.cell === cell && !b.downed) { b.downed = true; b.burned = true; log(s, b.name + '\u2019s body burns. They won\u2019t rise.'); } });
+    (s.items || []).filter(it => it.cell === cell && canGas(it.item) > 0).forEach(it => { s.items = s.items.filter(x => x !== it); log(s, 'A dropped gas can goes up.', 'warn'); });
+    carAt(s, cell).forEach(c => {
+      if (c.id === ctx.skipCar || c.wreck || c.burning || c.gas <= 0) return;
+      explodeCar(s, c, { by, duck: ctx.thrower });
+    });
+    herdDamageAt(s, cell, ctx.carZone ? 2 : 1);
+  }
+
+  // A gas trail lights all at once. It burns through the next Hollow phase and goes out at that round's end.
+  // All the gas connected to these zones: trails that touch (side by side, through an open edge or door) are
+  // one body of gas, whoever poured them, so lighting any of it lights all of it.
+  function gasNetwork(s, starts) {
+    const seen = new Set(), q = starts.filter(c => s.gas[c] != null);
+    q.forEach(c => seen.add(c));
+    while (q.length) {
+      const a = q.shift();
+      neighbors(s, a).forEach(b => { if (!seen.has(b) && s.gas[b] != null && edgePass(s, a, b)) { seen.add(b); q.push(b); } });
+    }
+    return [...seen];
+  }
+  function lightTrail(s, id, ctx) {
+    const zones = gasNetwork(s, Object.keys(s.gas).filter(c => s.gas[c] === id).map(Number));
+    if (!zones.length) return;
+    zones.forEach(c => { delete s.gas[c]; });
+    const out = s.phase === 'players' ? s.round : s.round + 1;
+    log(s, 'The gas trail goes up in flames (' + zones.length + ' zone' + (zones.length > 1 ? 's' : '') + ').', 'warn');
+    zones.forEach(c => { s.fires[c] = Math.max(s.fires[c] || 0, out); });
+    zones.forEach(c => burnZone(s, c, Object.assign({}, ctx, { instant: false })));
+  }
+  function startTrail(s, sc) {
+    const id = s.nTrail++;
+    s.gas[sc.cell] = id;
+    sc.pour = { trail: id, left: 2 };
+  }
+  // Each zone entered while pouring (or spitting a wick) gets gas, until the trail is 3 zones long.
+  function trailStep(s, sc, z) {
+    if (!sc.pour || sc.pour.left <= 0) { sc.pour = null; return; }
+    s.gas[z] = sc.pour.trail;
+    sc.pour.left--;
+    if (sc.pour.left <= 0) sc.pour = null;
+  }
+
+  /* ---------- Cars ---------- */
+  function carAlarm(s, c) {
+    if (!c.alarm) return;
+    c.alarm = false;
+    s.racket[c.cell] = (s.racket[c.cell] || 0) + 3;
+    log(s, 'A car alarm starts wailing (3 Racket).', 'warn');
+  }
+  // Damage to a car or wreck. A car with gas at 0 HP blows up at once; an empty one is
+  // demolished, and so is a wreck battered down: the edge it blocked opens.
+  function carHit(s, c, dmg, ctx) {
+    ctx = ctx || {};
+    if (c.gone || c.burning) return;
+    if (ctx.gun && !c.wreck) carAlarm(s, c);
+    c.hp = Math.max(0, c.hp - dmg);
+    if (c.hp > 0) { log(s, (c.wreck ? 'The wreck' : 'The car') + ' takes ' + dmg + ' damage (' + c.hp + ' of 4 left).'); return; }
+    if (c.wreck) { c.gone = true; log(s, 'The wreck is smashed apart' + (c.spot !== 'C' ? ': the way is open.' : '.'), 'warn'); return; }
+    // a car with gas at 0 HP goes up right away
+    if (c.gas > 0) explodeCar(s, c, { by: ctx.by, duck: ctx.duck });
+    else { c.gone = true; log(s, 'The empty car is wrecked and shoved aside' + (c.spot !== 'C' ? ': the way is open.' : '.'), 'warn'); }
+  }
+  // Fuse: it blows at the end of the Hollow phase that follows. Anyone in the blast who has already acted this
+  // round gets a free dive of one zone.
+  function lightFuse(s, c) {
+    if (c.gone || c.wreck || c.burning) return;
+    // (cars no longer burn on a fuse: anything that would light one blows it at once)
+    if (c.gas > 0) { explodeCar(s, c, {}); return; }
+    c.burning = true; c.hp = 0;
+    c.blowAt = s.phase === 'players' ? s.round : s.round + 1;
+    log(s, 'The car catches fire. It will blow at the end of the ' + (c.blowAt === s.round ? 'Hollow phase.' : 'next Hollow phase.'), 'warn');
+    s.fx.push({ kind: 'fire', cell: c.cell });
+    if (s.phase !== 'players') return;
+    const area = [c.cell].concat(c.gas >= 2 ? blastRing(s, c.cell) : []);
+    s.scav.filter(x => !x.dead && !x.escaped && x.done && area.includes(x.cell) && x.boat == null).forEach(x => {
+      const clear = openNeighbors(s, x.cell).filter(n => !area.includes(n));
+      const cells = clear.length ? clear : openNeighbors(s, x.cell).filter(n => n !== c.cell);
+      if (cells.length) s.queue.push({ kind: 'dive', sid: x.id, car: c.id, cells });
+    });
+  }
+  function explodeCar(s, c, ctx) {
+    ctx = ctx || {};
+    if (c.gone || c.wreck) return;
+    const gas = c.gas, cell = c.cell, by = ctx.by || null;
+    if (gas <= 0) { c.gone = true; return; }
+    c.wreck = true; c.burning = false; c.blowAt = null; c.hp = 4; c.gas = 0; c.alarm = false;
+    s.fx.push({ kind: 'boom', cell, ring: gas >= 2 ? blastRing(s, cell) : [] });
+    s.racket[cell] = (s.racket[cell] || 0) + 3;
+    log(s, gas >= 2 ? 'The car explodes!' : 'The car goes up, but with so little gas the blast stays in its own zone.', 'kill');
+    burnZone(s, cell, { by, duck: ctx.duck, carZone: true, skipCar: c.id });
+    if (gas < 2) return;
+    blastRing(s, cell).forEach(n => {
+      s.fx.push({ kind: 'blast', cell: n });
+      const dead = hollowsIn(s, n).filter(h => hitHollow(s, h, 1));
+      killHollows(s, dead, by);
+      scavIn(s, n).forEach(x => { if (ctx.duck !== x.id && x.boat == null) wound(s, x, false); });
+      carAt(s, n).forEach(o => carHit(s, o, 2, { by }));
+      // the blast lights any gas it reaches
+      if (s.gas && s.gas[n] != null) lightTrail(s, s.gas[n], { by });
+      const bar = barrAt(s, n);
+      if (bar) { bar.hp -= 2; if (bar.hp <= 0) { s.barricades = s.barricades.filter(b => b !== bar); log(s, 'The blast knocks a barricade down.', 'warn'); } }
+      herdDamageAt(s, n, 1);
+    });
+  }
+  // Who an explosion of this car would hurt, for the warning on the button.
+  function blastPreview(s, c, duck) {
+    if (!c || c.gas <= 0) return [];
+    const out = [];
+    scavIn(s, c.cell).forEach(x => { if (x.id !== duck) out.push({ name: x.name, wounds: 2, dies: x.hp <= 2 }); });
+    if (c.gas >= 2) blastRing(s, c.cell).forEach(n => scavIn(s, n).forEach(x => { if (x.id !== duck && x.boat == null) out.push({ name: x.name, wounds: 1, dies: x.hp <= 1 }); }));
+    return out;
+  }
+  // Fire in a zone would hurt these scavengers (2 wounds each).
+  const firePreview = (s, cell, skip) => scavIn(s, cell).filter(x => x.id !== skip).map(x => ({ name: x.name, wounds: 2, dies: x.hp <= 2 }));
+
+  // Pushing. The side you brace on is the side of the car you stand at; you push away from yourself.
+  const braceSides = c => (c.spot === 'C' ? ['N', 'E', 'S', 'W'] : [OPP[c.spot]]);
+  function pushDest(s, c, dir) {
+    const others = (s.cars || []).filter(o => o !== c && !o.gone);
+    if (c.spot === 'C') {
+      if (others.some(o => o.cell === c.cell && o.spot === dir)) return null;
+      return { cell: c.cell, spot: dir };
+    }
+    if (c.spot !== dir) return null;
+    const n = neighbors(s, c.cell).find(x => dirTo(s, c.cell, x) === dir);
+    if (n == null || !edgePass(s, c.cell, n) || !isLand(s, n) || !walkable(s, n) || barrAt(s, n)) return null;
+    if (others.some(o => o.cell === n && o.spot === 'C') || others.some(o => o.cell === n && o.spot === OPP[dir])) return null;
+    return { cell: n, spot: 'C' };
+  }
+  const pushersOf = (s, c, side) => s.scav.filter(x => !x.dead && !x.escaped && x.brace && x.brace.car === c.id && x.brace.side === side && x.cell === c.cell);
+  // A braced partner's actions: unspent ones this round, or what they banked when they ended their activation.
+  const poolOf = (s, x) => (x.done ? x.bank || 0 : actionsLeft(x));
+  function drawFrom(s, x, active) {
+    if (x === active) return spend(s, x, { n: 1 });
+    if (x.done) { if ((x.bank || 0) < 1) return false; x.bank--; return true; }
+    if (actionsLeft(x) < 1) return false;
+    x.used++; return true;
+  }
+  // Braces break when the car's gone or wrecked, the scavenger isn't beside it, or Hollow are in their zone.
+  function cleanBraces(s) {
+    (s.scav || []).forEach(x => {
+      if (!x.brace) return;
+      const c = getCar(s, x.brace.car);
+      if (!c || c.wreck || c.burning || x.dead || x.escaped || x.cell !== c.cell || hollowsIn(s, x.cell).length || !braceSides(c).includes(x.brace.side)) x.brace = null;
+    });
+  }
+
+  /* ---------- The Fallen ---------- */
+  function riseFallen(s, b) {
+    const r = charDef(b.sid), trace = r && K().fallenTraces[r.start] ? r.start : null;
+    s.bodies = s.bodies.filter(x => x !== b);
+    s.hollows.push({ id: s.nid++, type: 'fallen', cell: b.cell, hp: 2, sid: b.sid, name: b.name, items: b.items || [], trace });
+    s.fx.push({ kind: 'spawn', cell: b.cell });
+    log(s, b.name + ' rises as a Fallen' + (trace ? ' and ' + K().fallenTraces[trace] : '') + '. Kill it to get their gear back.', 'death');
+  }
+  // A Fallen hunts by path: the nearest scavenger it can reach, ignoring sight and noise. A Locksmith's Fallen
+  // treats closed (unlocked) doors as open and opens them on its way.
+  function fallenDist(s, from, doors) {
+    const dist = new Array(s.map.cells.length).fill(Infinity);
+    dist[from] = 0;
+    const q = [from];
+    while (q.length) {
+      const x = q.shift();
+      neighbors(s, x).forEach(n => {
+        if (dist[n] !== Infinity) return;
+        const ok = passable(s, x, n) || (doors && edge(s, x, n) === 'door' && !doorLocked(s, ek(x, n)) && walkable(s, n) && !barrAt(s, n) && !carEdge(s, x, n));
+        if (ok) { dist[n] = dist[x] + 1; q.push(n); }
+      });
+    }
+    return dist;
+  }
+  function fallenAct(s, h) {
+    const doors = h.trace === 'locksmith';
+    const here = scavIn(s, h.cell).filter(x => x.boat == null);
+    if (here.length) { const v = pickVictim(s, here); log(s, 'The Fallen ' + h.name + ' attacks ' + v.name + '.', 'hurt'); wound(s, v, true); return; }
+    const d0 = fallenDist(s, h.cell, doors), tg = living(s).filter(x => x.boat == null && d0[x.cell] < Infinity).map(x => x.cell);
+    if (!tg.length) return;
+    const m = Math.min(...tg.map(c => d0[c])), near = tg.filter(c => d0[c] === m), t = near[ri(s, near.length)];
+    const back = fallenDist(s, t, doors);
+    const opts = neighbors(s, h.cell).filter(n => back[n] === back[h.cell] - 1 && (passable(s, h.cell, n) || (doors && edge(s, h.cell, n) === 'door')));
+    if (!opts.length) return;
+    const n = opts[ri(s, opts.length)];
+    if (edge(s, h.cell, n) === 'door') { log(s, 'The Fallen ' + h.name + ' works the lock and opens a door.', 'warn'); openDoorFx(s, ek(h.cell, n)); }
+    h.cell = n;
+  }
+
+  /* ---------- Doors (shared by scavengers and a Locksmith's Fallen) ---------- */
+  function openDoorFx(s, key) {
+    const C = K(), d = s.map.doors[key];
+    if (!d) return;
+    d.open = true;
+    key.split('-').map(Number).forEach(c => {
+      const cell = s.map.cells[c];
+      if (cell.f === 'hall') return wakeHall(s, c);
+      if (cell.t !== 'room') return;
+      const b = s.map.buildings[cell.b];
+      if (b.opened) return;
+      b.opened = true;
+      // a room with a spawn point gets that instead of a random draw
+      const placed = z => (s.spawns || []).filter(p => !p.used && p.cell === z);
+      const bn = (b.name || (C.blocks[b.block] || {}).name || 'building').toLowerCase();
+      if ((C.loot[b.kind] || {}).safe) {
+        if (!b.zones.some(z => placed(z).length)) { log(s, 'The ' + bn + ' is quiet. Nobody home.'); return; }
+        log(s, 'The ' + bn + ' should be quiet \u2014 but something was waiting inside.', 'warn');
+        b.zones.forEach(z => placed(z).forEach(p => fireSpawn(s, p, true)));
+        return;
+      }
+      log(s, 'The ' + bn + ' is breached \u2014 something stirs in every room.', 'warn');
+      b.zones.forEach(z => { const sp = placed(z); if (sp.length) sp.forEach(p => fireSpawn(s, p, true)); else resolveSurge(s, z, true); });
+    });
+  }
+
+  /* ---------- Bridges, generators, falling ---------- */
+  // A scavenger on a bridge when it rises falls into the river: gone, gear and all.
+  function fallOff(s, x) {
+    x.dead = true; x.hp = 0; x.hands = [null, null]; x.pack = [null, null, null]; x.brace = null;
+    log(s, x.name + ' falls with the bridge deck into the river and is gone.', 'death');
+    if (s.active === x.id) s.active = null;
+    if (s.loseOnAnyDeath) lose(s, x.name + ' died. The op has failed.');
+    else if (!living(s).length) { if (s.scav.some(y => y.escaped)) finishOp(s); else lose(s, 'Every scavenger has fallen.'); }
+  }
+  function bridgeTick(s) {
+    (s.bridges || []).forEach((br, i) => {
+      const cells = s.map.bridges[i].cells;
+      if (br.pending === 'lower') {
+        br.lowered = true; br.pending = null; br.progress = 0;
+        if (s.bridgeGoal && !br.wasLowered) log(s, 'Objective: the bridge is down.', 'loot');
+        br.wasLowered = true;
+        log(s, 'The bridge comes down with a long groan of steel. The way across is open.', 'warn');
+        cells.forEach(c => s.fx.push({ kind: 'breach', cell: c }));
+        herdTrigger(s, 'bridge');
+      } else if (br.pending === 'raise') {
+        br.lowered = false; br.pending = null;
+        const hs = s.hollows.filter(h => cells.includes(h.cell));
+        s.hollows = s.hollows.filter(h => !hs.includes(h));
+        s.scav.filter(x => !x.dead && !x.escaped && cells.includes(x.cell)).forEach(x => fallOff(s, x));
+        cells.forEach(c => herdDamageAt(s, c, 1));
+        log(s, 'The bridge rises.' + (hs.length ? ' ' + hs.length + ' Hollow tumble into the river.' : ''), 'warn');
+      }
+    });
+  }
+
+  /* =====================================================================
+     The herd: a river of Hollow that flows down the roads.
+     It's a run of `hp` body units that follows its head's path, filling both lanes of a 2-wide road where it
+     can and squeezing into single file where a lane is blocked. Each step, everyone already inside it takes a
+     hit (the head arriving doesn't hit). Guns and blades do nothing: only fire, blasts and the bridge hurt it.
+     ===================================================================== */
+  const PERP = { N: ['W', 'E'], S: ['E', 'W'], E: ['N', 'S'], W: ['S', 'N'] };
+  const stepIn = (s, c, d) => { const w = s.map.w, r = Math.floor(c / w) + DIRS[d][0], cc = c % w + DIRS[d][1]; return r < 0 || cc < 0 || r >= s.map.h || cc >= w ? null : r * w + cc; };
+  // Roads only: plain street and a lowered bridge. Never alleys, parks, lots, platforms, track, halls or buildings.
+  const roadCell = (s, c) => { const x = s.map.cells[c]; return (x.t === 'street' && !x.f) || (x.t === 'bridge' && bridgeDown(s, c)); };
+  const herdOpen = (s, a, b) => b != null && roadCell(s, b) && passable(s, a, b);
+  // The other lane beside a body position: the open road zone to its side that runs the same way (a side
+  // road's mouth loses to the real second lane).
+  function twinOf(s, p) {
+    if (p.c == null) return null;
+    let best = null, bs = -1;
+    for (const d of PERP[p.dir]) {
+      const n = stepIn(s, p.c, d);
+      if (n == null || !herdOpen(s, p.c, n)) continue;
+      const sc = [stepIn(s, n, p.dir), stepIn(s, n, OPP[p.dir])].filter(x => x != null && roadCell(s, x)).length;
+      if (sc > bs) { bs = sc; best = n; }
+    }
+    return best;
+  }
+  // The zones the herd covers, head first, and its tail zone. Units not yet on the map (still coming in) or
+  // already off it (leaving) count toward its size but cover nothing.
+  function herdBody(s) {
+    const H = s.herd, zones = [];
+    if (!H || H.state !== 'moving') return { zones, tail: null };
+    let units = 0;
+    for (const p of H.trail) {
+      if (units >= H.hp) break;
+      if (p.c == null) { units += 2; continue; }
+      if (!zones.includes(p.c)) { zones.push(p.c); units++; }
+      const t = twinOf(s, p);
+      if (t != null && units < H.hp && !zones.includes(t)) { zones.push(t); units++; }
+    }
+    return { zones, tail: zones.length ? zones[zones.length - 1] : null };
+  }
+  const herdZones = s => herdBody(s).zones;
+  // Up to n road zones straight on from c in direction d.
+  function roadRay(s, c, d, n) {
+    const out = [];
+    let cur = c;
+    for (let i = 0; i < n; i++) { const nx = stepIn(s, cur, d); if (nx == null || !herdOpen(s, cur, nx)) break; out.push(nx); cur = nx; }
+    return out;
+  }
+  // Where the head goes next. Straight on if it can (squeezing into the other lane if its own is blocked); at a
+  // junction it turns toward a scavenger it sees within 3 zones down a road, or failing that toward 3+ Racket
+  // within 3 zones, and only once per visit. Blocked straight on with a turn available: it turns. Nowhere: null.
+  function herdChoose(s, H, head) {
+    const dir = head.dir, opts = [];
+    const f = stepIn(s, head.c, dir);
+    if (f == null) opts.push({ kind: 's', pos: { c: null, dir }, d: dir });      // straight off the map: it leaves
+    else if (herdOpen(s, head.c, f)) opts.push({ kind: 's', pos: { c: f, dir }, d: dir });
+    else {
+      const tw = twinOf(s, head), tf = tw != null ? stepIn(s, tw, dir) : null;
+      if (tf != null && herdOpen(s, tw, tf)) opts.push({ kind: 's', pos: { c: tf, dir }, d: dir, squeeze: true });
+    }
+    PERP[dir].forEach(d => { const r = roadRay(s, head.c, d, 2); if (r.length >= 2) opts.push({ kind: 't', pos: { c: r[0], dir: d }, d }); });
+    if (!opts.length) return null;
+    const free = H.steps - H.lastTurn >= 3, seen = new Set(living(s).filter(x => x.boat == null).map(x => x.cell));
+    const sees = o => o.pos.c != null && roadRay(s, head.c, o.d, 3).some(c => seen.has(c) && los(s, head.c, c) >= 0);
+    const loud = o => o.pos.c != null && roadRay(s, head.c, o.d, 3).reduce((n, c) => n + (s.racket[c] || 0), 0) >= 3;
+    let pick = null;
+    if (free) pick = opts.find(sees) || opts.find(loud) || null;
+    if (!pick) pick = opts.find(o => o.kind === 's') || opts[0];
+    if (pick.kind === 't') H.lastTurn = H.steps;
+    return pick.pos;
+  }
+  // Batter whatever blocks the way ahead: 4 damage a phase. A car battered to 0 lights its fuse.
+  function herdBatter(s, H, head) {
+    if (H.battered || head.c == null) return;
+    H.battered = true;
+    const lanes = [head.c, twinOf(s, head)].filter(c => c != null);
+    for (const c of lanes) {
+      const f = stepIn(s, c, head.dir);
+      if (f == null) continue;
+      const bar = barrAt(s, f);
+      if (bar) {
+        bar.hp -= 4;
+        if (bar.hp <= 0) { s.barricades = s.barricades.filter(b => b !== bar); log(s, 'The herd smashes through a barricade!', 'warn'); s.fx.push({ kind: 'breach', cell: f }); }
+        else log(s, 'The herd batters a barricade (' + bar.hp + ' of 4 left).', 'warn');
+        return;
+      }
+      const car = carEdge(s, c, f);
+      if (car) { log(s, 'The herd slams into a ' + (car.wreck ? 'wreck' : 'car') + '.', 'warn'); carHit(s, car, 4, {}); return; }
+    }
+  }
+  // One step of the herd. sim: forecast only (counts the hits each zone would take, changes nothing else).
+  function herdStep(s, sim) {
+    const H = s.herd;
+    if (!H || H.state !== 'moving') return;
+    if (!H.trail.length) { if (sim) H.trail.unshift({ c: H.entry, dir: H.dir }); else herdEnterStep(s); return; }
+    const before = herdZones(s), head = H.trail[0];
+    const next = head.c != null ? herdChoose(s, H, head) : { c: null, dir: head.dir };
+    if (!next) {
+      if (!sim) { H.stalled = true; herdBatter(s, H, head); }
+      return;
+    }
+    H.trail.unshift(next);
+    H.steps++;
+    if (H.trail.length > H.hp + 6) H.trail.length = H.hp + 6;
+    H.moved = (H.moved || 0) + 1;
+    if (sim) { before.forEach(z => { sim[z] = (sim[z] || 0) + 1; }); return; }
+    // everyone already inside takes a hit; the head arriving doesn't
+    s.scav.filter(x => !x.dead && !x.escaped && x.boat == null && before.includes(x.cell)).forEach(x => {
+      log(s, 'The herd tramples ' + x.name + '.', 'hurt');
+      wound(s, x, true, { herd: true });
+    });
+    const after = herdZones(s);
+    // the zones its tail just left: stragglers and anyone it drops fall out here, behind it
+    const left = before.filter(z => !after.includes(z));
+    if (left.length) H.lastLeft = left;
+    // Hollow in its path are swept up into it
+    const swept = s.hollows.filter(h => after.includes(h.cell) && h.type !== 'fallen');
+    if (swept.length) s.hollows = s.hollows.filter(h => !swept.includes(h));
+    // burning zones it flows into: 1 each, once a phase
+    after.forEach(z => { if (s.fires && s.fires[z] && !H.burnt[z]) { H.burnt[z] = true; herdHurt(s, 1, null); } });
+    if (H.state !== 'moving') return;
+    after.filter(z => !before.includes(z)).forEach(z => herdPeel(s, H, z));
+    if (!after.length && H.trail[0].c == null) { H.state = 'gone'; log(s, 'The herd flows off the map and is gone.', 'warn'); }
+  }
+  // Passing an open door with people seen or heard inside, some of the herd peels off through it.
+  function herdPeel(s, H, z) {
+    neighbors(s, z).forEach(n => {
+      const key = ek(z, n), x = s.map.cells[n];
+      if (H.peeled[key] || edge(s, z, n) !== 'door-open' || (x.t !== 'room' && x.f !== 'hall')) return;
+      const region = x.t === 'room' ? s.map.buildings[x.b].zones : s.map.cells.map((c, i) => i).filter(i => s.map.cells[i].hn === x.hn);
+      const seen = living(s).some(sc => region.includes(sc.cell) && los(s, z, sc.cell) >= 0);
+      const noise = region.reduce((t, c) => t + (s.racket[c] || 0), 0);
+      const k = Math.min(3, Math.floor(noise / 2) + (seen ? 1 : 0));
+      if (!k) return;
+      H.peeled[key] = true;
+      log(s, 'Some of the herd hears you and peels off through the open door!', 'warn');
+      spawn(s, 'shambler', k, n);
+    });
+  }
+  // End of the herd's moves for the phase: stragglers drop off, and a herd that couldn't move churns.
+  function herdEnd(s) {
+    const H = s.herd;
+    if (!H || H.state !== 'moving') return;
+    const body = herdBody(s);
+    const behind = behindHerd(s, body);
+    if (H.moved && behind != null && d6(s) >= (H.straggle || 5)) { log(s, 'A straggler drops off the back of the herd.'); spawn(s, 'shambler', 1, behind); }
+    if (!H.moved) s.scav.filter(x => !x.dead && !x.escaped && x.boat == null && body.zones.includes(x.cell)).forEach(x => { log(s, 'The stalled herd churns around ' + x.name + '.', 'hurt'); wound(s, x, true, { herd: true }); });
+  }
+  // A zone just behind the herd's tail (one it has left and no longer covers), or null.
+  function behindHerd(s, body) {
+    const H = s.herd, zs = body.zones;
+    const c = (H.lastLeft || []).filter(z => !zs.includes(z));
+    if (!c.length) return null;
+    return c.sort((a, b) => (body.tail == null ? 0 : los(s, a, body.tail) - los(s, b, body.tail)))[0];
+  }
+  // Damage to the herd: it gets shorter. A scavenger it swallowed drops out behind it as a Fallen.
+  function herdHurt(s, n, by) {
+    const H = s.herd;
+    if (!H || H.state !== 'moving') return;
+    for (let i = 0; i < n && H.hp > 0; i++) {
+      const tail = herdBody(s).tail;
+      H.hp--;
+      if (tail != null) s.fx.push({ kind: 'kill', cell: tail, type: 'shambler' });
+      if (H.riders.length && tail != null) {
+        const r = H.riders.shift(), out = behindHerd(s, herdBody(s));
+        s.hollows.push({ id: s.nid++, type: 'fallen', cell: out != null ? out : tail, hp: 2, sid: r.sid, name: r.name, items: r.items || [], trace: r.trace });
+        log(s, 'The Fallen ' + r.name + ' tumbles out of the back of the herd.', 'warn');
+      }
+    }
+    if (H.hp <= 0) { H.state = 'gone'; log(s, 'The herd is destroyed!', 'kill'); if (by && !by.dead) gainHeat(s, by, 5); }
+    else log(s, 'The herd loses ground (' + H.hp + ' left).');
+  }
+  function herdDamageAt(s, cell, n, by) {
+    if (!s.herd || s.herd.state !== 'moving' || !herdZones(s).includes(cell)) return;
+    herdHurt(s, n, by);
+  }
+  function herdTrigger(s, kind, idx) {
+    const H = s.herd;
+    if (!H || H.state !== 'idle' || !H.trigger) return;
+    const t = H.trigger;
+    if ((kind === 'bridge' && t.bridge) || (kind === 'crate' && t.crate === idx) || (kind === 'obj' && t.obj === idx)) {
+      H.state = 'due'; H.due = s.round + 2;
+      log(s, 'A herd is coming! It reaches the map in 2 rounds. Get off the roads or get ready.', 'warn');
+    }
+  }
+  // What the next Hollow phase would do to each zone, for the hit numbers on the board.
+  function herdForecast(s) {
+    const H = s.herd;
+    if (!H) return {};
+    const c = JSON.parse(JSON.stringify(s)), out = {};
+    const G = c.herd;
+    if (G.state === 'due' && c.round >= G.due) { G.state = 'moving'; }
+    if (G.state !== 'moving') return out;
+    G.battered = true;
+    for (let i = 0; i < G.speed; i++) herdStep(c, out);
+    return out;
+  }
+  // Where the herd's head goes in the next Hollow phase (the zones it will flow into, in order).
+  function herdPath(s) {
+    const H = s.herd;
+    if (!H || H.state !== 'moving') return [];
+    const c = JSON.parse(JSON.stringify(s)), G = c.herd, out = [];
+    G.battered = true;
+    const was = herdZones(c);
+    for (let i = 0; i < G.speed; i++) { const n = G.trail.length; herdStep(c, {}); if (G.trail.length === n && G.trail[0] === c.herd.trail[0] && n) { /* blocked */ } }
+    const now = herdZones(c);
+    G.trail.slice(0, G.speed + 1).forEach(p => { if (p.c != null && !was.includes(p.c) && !out.includes(p.c)) out.push(p.c); });
+    now.filter(z => !was.includes(z) && !out.includes(z)).forEach(z => out.push(z));
+    return out;
+  }
+  function newHerd(s, op) {
+    const cfg = op.herd;
+    if (!cfg || !cfg.cell) return null;
+    const W = s.map.w, start = cfg.cell[0] * W + cfg.cell[1];
+    const H = { hp: cfg.size || 8, size: cfg.size || 8, speed: cfg.speed || 3, dir: cfg.dir || 'E', trail: [], steps: 0, lastTurn: -9,
+      riders: [], peeled: {}, burnt: {}, state: 'idle', due: null, trigger: cfg.trigger || null, mode: cfg.mode || 'enter', entry: start, straggle: cfg.straggle || 5 };
+    if (H.mode === 'board') {
+      // Lay it out on the roads: run it forward from its tail until the whole body is on the map.
+      H.state = 'moving'; H.trail = [{ c: start, dir: H.dir }];
+      s.herd = H;
+      for (let i = 0; i < 40 && herdZones(s).length < H.hp; i++) { const nx = herdChoose(s, H, H.trail[0]); if (!nx || nx.c == null) break; H.trail.unshift(nx); H.steps++; }
+      H.lastTurn = -9;
+      return H;
+    }
+    if (!H.trigger || H.trigger.round != null) { H.state = 'due'; H.due = H.trigger && H.trigger.round != null ? H.trigger.round : 3; }
+    return H;
+  }
+  // The herd arriving: its head appears at the entry zone, and the rest follows over the next steps.
+  function herdArrive(s) {
+    const H = s.herd;
+    if (!H || H.state !== 'due' || s.round < H.due) return;
+    H.state = 'moving'; H.trail = [];
+    log(s, 'The herd arrives!', 'warn');
+    s.fx.push({ kind: 'breach', cell: H.entry });
+  }
+  // Entering: the first step puts the head on the entry zone.
+  function herdEnterStep(s) {
+    const H = s.herd;
+    if (H && H.state === 'moving' && !H.trail.length) { H.trail.unshift({ c: H.entry, dir: H.dir }); H.steps++; H.moved = (H.moved || 0) + 1; return true; }
+    return false;
+  }
+
   /* ---------- Apply an action. Returns null on success, or an error string. ---------- */
   function apply(s, a) {
     if (!s.trains) migrate(s);
     const err = applyAction(s, a);
+    if (!err) cleanBraces(s);
     // Whatever happened (a death in the squad's turn, say), move on if the current player has nobody left to act.
     if (!err && s.phase === 'players' && !s.queue.length && (s.active == null || !canControl(s, getScav(s, s.active)))) { if (s.active != null && getScav(s, s.active).dead) s.active = null; skipEmptyPlayers(s); }
     return err;
@@ -1123,7 +1919,7 @@
   function applyAction(s, a) {
     s.fx = [];
     const C = K();
-    if (a.type === 'perk' || a.type === 'place') return resolvePending(s, a);
+    if (a.type === 'perk' || a.type === 'place' || a.type === 'dive') return resolvePending(s, a);
     if (s.phase !== 'players') return 'Not the scavengers\u2019 phase.';
     if (s.queue.length) return 'Finish the current choice first.';
     const sc = getScav(s, a.sid);
@@ -1141,8 +1937,14 @@
         if (!t) return 'Can\u2019t move there.';
         const c = cost(sc, t.cost + (cost(sc, 1, 'freeMove').free ? 1 : 0), 'freeMove');
         if (!spend(s, sc, c)) return 'Not enough actions.';
-        sc.cell = a.to;
-        log(s, sc.name + ' moves' + (t.via != null ? ' two zones' : '') + (c.n > 1 ? ' (fought free, ' + c.n + ' actions)' : '') + '.');
+        sc.brace = null;
+        log(s, sc.name + ' moves' + (t.via != null ? ' two zones' : '') + (c.n > 1 ? ' (' + c.n + ' actions)' : '') + '.');
+        (t.via != null ? [t.via, a.to] : [a.to]).forEach(z => {
+          if (sc.dead) return;
+          sc.cell = z;
+          trailStep(s, sc, z);
+          if (s.fires && s.fires[z]) { log(s, sc.name + ' runs through the flames!', 'hurt'); wound(s, sc, false, { fire: true }); if (!sc.dead) wound(s, sc, false, { fire: true }); }
+        });
         return null;
       }
       case 'door': {
@@ -1151,28 +1953,9 @@
         if (!d || d.open || !doorTargets(s, sc).includes(a.door)) return 'Can\u2019t open that door.';
         const tool = doorTool(sc);
         spend(s, sc, { n: 1 });
-        d.open = true;
         log(s, sc.name + ' opens a door with the ' + tool.name + (tool.loud ? ' \u2014 loudly.' : ', quietly.'));
         if (tool.loud) addRacket(s, sc.cell);
-        a.door.split('-').map(Number).forEach(c => {
-          const cell = s.map.cells[c];
-          if (cell.f === 'hall') return wakeHall(s, c);
-          if (cell.t !== 'room') return;
-          const b = s.map.buildings[cell.b];
-          if (b.opened) return;
-          b.opened = true;
-          // a room with a spawn point gets that instead of a random draw
-          const placed = z => (s.spawns || []).filter(p => !p.used && p.cell === z);
-          const bn = (b.name || (C.blocks[b.block] || {}).name || 'building').toLowerCase();
-          if ((C.loot[b.kind] || {}).safe) {
-            if (!b.zones.some(z => placed(z).length)) { log(s, 'The ' + bn + ' is quiet. Nobody home.'); return; }
-            log(s, 'The ' + bn + ' should be quiet \u2014 but something was waiting inside.', 'warn');
-            b.zones.forEach(z => placed(z).forEach(p => fireSpawn(s, p, true)));
-            return;
-          }
-          log(s, 'The ' + bn + ' is breached \u2014 something stirs in every room.', 'warn');
-          b.zones.forEach(z => { const sp = placed(z); if (sp.length) sp.forEach(p => fireSpawn(s, p, true)); else resolveSurge(s, z, true); });
-        });
+        openDoorFx(s, a.door);
         return null;
       }
       case 'melee': {
@@ -1186,6 +1969,20 @@
       case 'ranged': {
         if (!rangedTargets(s, sc, a.hand).includes(a.to)) return 'No valid shot there.';
         const lw = gear(sc.hands[a.hand]);
+        if (lw.fire) {
+          // A Molotov burns the zone: every Hollow dies, scavengers there take 2 wounds, barricades burn, a car
+          // with gas blows at once (the thrower ducks its blast), gas lights, the herd loses ground.
+          spend(s, sc, cost(sc, 1, 'freeRanged'));
+          const H0 = hollowsIn(s, a.to), cnt = l => l.reduce((m, h) => { m[h.type] = (m[h.type] || 0) + 1; return m; }, {});
+          const before = cnt(H0), dist = Math.max(0, los(s, sc.cell, a.to));
+          s.gearDiscard.push(sc.hands[a.hand]); sc.hands[a.hand] = null;
+          addRacket(s, sc.cell);
+          log(s, sc.name + ' hurls a ' + lw.name + (H0.length ? ' \u2014 ' + H0.length + ' Hollow burn.' : '.'), 'kill');
+          burnZone(s, a.to, { by: sc, instant: true, thrower: sc.id });
+          s.lastRoll = { id: (s.rollN = (s.rollN || 0) + 1), who: sc.name, sid: sc.id, weapon: lw.name, melee: false, fire: true, from: sc.cell, to: a.to, dist,
+            before, ff: [], kills: H0.length, killed: before, remaining: hollowsIn(s, a.to).length };
+          return null;
+        }
         const bar = lw.fire && barrAt(s, a.to);
         if (bar) {
           // Fire is the only way through a barricade.
@@ -1244,6 +2041,7 @@
         const got = s.crates.filter(c => c.taken).length;
         log(s, sc.name + ' secures the ' + ((s.op && s.op.crateName) || 'supply crate') + ' (' + got + '/' + s.cratesNeeded + ').', 'loot');
         wakeBreaches(s, b => b.activateOnCrate === cr.idx);
+        herdTrigger(s, 'crate', cr.idx);
         gainHeat(s, sc, 5);
         return null;
       }
@@ -1268,6 +2066,7 @@
           log(s, sc.name + ' finds ' + r.name + ' (' + r.role.toLowerCase() + ') alive. ' + r.name + ' joins the squad and acts from next round. Get them out!', 'loot');
         }
         wakeBreaches(s, b => b.activateOnObj === o.i);
+        herdTrigger(s, 'obj', o.i);
         gainHeat(s, sc, 5);
         return null;
       }
@@ -1361,7 +2160,256 @@
         skipEmptyPlayers(s);
         return null;
       }
+      /* ---------- Objects ---------- */
+      case 'shoot': {
+        const w = sc.hands[a.hand] && gear(sc.hands[a.hand]);
+        const tg = objTargets(s, sc, a.hand).find(o => o.kind === a.kind && (o.kind === 'gas' ? o.cell === a.cell : o.id === a.id));
+        if (!w || !tg) return 'No shot at that.';
+        if (!spend(s, sc, cost(sc, 1, 'freeRanged'))) return 'Not enough actions.';
+        if (w.loud) addRacket(s, sc.cell);
+        const R = { id: (s.rollN = (s.rollN || 0) + 1), who: sc.name, sid: sc.id, weapon: w.name, object: tg.kind, from: sc.cell, to: tg.cell,
+          dist: Math.max(0, los(s, sc.cell, tg.cell)), ff: [], before: {}, killed: {}, kills: 0, remaining: hollowsIn(s, tg.cell).length };
+        if (tg.kind === 'gas') {
+          s.lastRoll = Object.assign(R, { auto: true, hits: 1, result: 'The gas lights.' });
+          log(s, sc.name + ' fires into the gas trail.', 'kill');
+          lightTrail(s, s.gas[tg.cell], { by: sc });
+          return null;
+        }
+        Object.assign(R, rollShot(s, sc, a.hand));
+        if (tg.kind === 'car') {
+          const c = getCar(s, tg.id);
+          log(s, sc.name + ' fires at the car: ' + R.hits + '/' + R.dice + ' hit' + (R.first ? ' (Lucky reroll)' : '') + '.', 'kill');
+          R.result = R.hits ? (R.hits * R.dmg) + ' damage to the car.' : 'Missed the car.';
+          s.lastRoll = R;
+          if (R.hits) { carHit(s, c, R.hits * R.dmg, { gun: true, by: sc }); if (c.wreck) R.result = 'BOOM! The car explodes.'; else if (c.gone) R.result = 'The empty car is wrecked and shoved aside.'; else R.result += ' ' + c.hp + ' HP left.'; }
+        } else {
+          s.lastRoll = R;
+          if (R.hits) {
+            s.items = s.items.filter(x => x.id !== tg.id);
+            R.result = 'The gas can goes up!';
+            log(s, sc.name + ' hits the gas can. It goes up!', 'kill');
+            burnZone(s, tg.cell, { by: sc });
+          } else { R.result = 'Missed the can.'; log(s, sc.name + ' fires at the gas can and misses.'); }
+        }
+        return null;
+      }
+      case 'smash': {
+        const c = getCar(s, a.car), w = sc.hands[a.hand] && gear(sc.hands[a.hand]);
+        if (!c || c.cell !== sc.cell || c.wreck) return 'No car here.';
+        if (!w || w.kind !== 'melee') return 'You need a melee weapon in hand.';
+        if (!c.alarm) return 'Its alarm is already gone.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        log(s, sc.name + ' smashes a window with the ' + w.name + '.');
+        carAlarm(s, c);
+        return null;
+      }
+      case 'sabotage': {
+        const c = getCar(s, a.car), n = has(sc, 'locksmith') ? 1 : 2;
+        if (!c || c.cell !== sc.cell || c.wreck || c.burning) return 'No car here.';
+        if (c.sabotaged) return 'Already sabotaged.';
+        if (!spend(s, sc, { n })) return 'Sabotage takes ' + n + ' actions.';
+        c.sabotaged = true; c.alarm = false; c.hp = Math.min(c.hp, 1);
+        log(s, sc.name + ' quietly guts the car: alarm cut, 1 HP left. One hit will set it off.');
+        return null;
+      }
+      case 'brace': {
+        const c = getCar(s, a.car);
+        if (!c || c.cell !== sc.cell || c.wreck || c.burning) return 'No car here to push.';
+        if (hollowsIn(s, sc.cell).length) return 'You can\u2019t brace with Hollow on you.';
+        if (!braceSides(c).includes(a.side)) return 'You can\u2019t push it from that side.';
+        if (sc.brace && sc.brace.car === c.id && sc.brace.side === a.side) return 'Already braced there.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        sc.brace = { car: c.id, side: a.side };
+        log(s, sc.name + ' braces against the car, ready to push it ' + ({ N: 'south', S: 'north', E: 'west', W: 'east' })[a.side] + '.');
+        return null;
+      }
+      case 'release': {
+        if (!sc.brace) return 'Not braced.';
+        sc.brace = null;
+        return null;
+      }
+      case 'push': {
+        const c = sc.brace && getCar(s, sc.brace.car);
+        if (!c || c.wreck || c.burning) return 'Brace against a car first.';
+        if (hollowsIn(s, sc.cell).length) return 'You can\u2019t push with Hollow on you.';
+        const side = sc.brace.side, dir = OPP[side];
+        if (actionsLeft(sc) < 1) return 'Not enough actions.';
+        const crew = pushersOf(s, c, side).filter(x => x !== sc && poolOf(s, x) > 0).slice(0, 2);
+        if (!crew.length) return 'It takes two braced on the same side, each with an action to spend.';
+        const team = [sc].concat(crew), steps = team.length >= 3 ? 2 : 1;
+        let moved = 0;
+        for (let i = 0; i < steps; i++) {
+          const d = pushDest(s, c, dir);
+          if (!d) break;
+          const crossed = d.cell !== c.cell;
+          c.cell = d.cell; c.spot = d.spot; moved++;
+          if (crossed) team.forEach(x => { x.cell = d.cell; trailStep(s, x, d.cell); });
+          if (hollowsIn(s, c.cell).length) break;      // pushed in among Hollow: it stops there
+        }
+        if (!moved) return 'The car won\u2019t budge that way.';
+        team.forEach(x => drawFrom(s, x, sc));
+        log(s, team.map(x => x.name).join(' and ') + ' push the car ' + ({ N: 'north', S: 'south', E: 'east', W: 'west' })[dir] + (moved > 1 ? ' two spots' : '') + '.');
+        return null;
+      }
+      case 'wick': {
+        const c = getCar(s, a.car);
+        if (!c || c.cell !== sc.cell || c.wreck || c.burning || c.gas <= 0) return 'No gas to take here.';
+        if (sc.pour) return 'Finish the trail you\u2019re laying first.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        c.gas--;
+        startTrail(s, sc);
+        log(s, sc.name + ' sucks gas out of the car and starts spitting a wick: the next 2 zones they enter get gas.');
+        return null;
+      }
+      case 'fill': {
+        const c = getCar(s, a.car), item = slotGet(sc, a.slot);
+        if (!c || c.cell !== sc.cell || c.wreck || c.burning || c.gas <= 0) return 'No gas to take here.';
+        if (!isCan(item) || canGas(item) >= 2) return 'You need a gas can with room in it.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        c.gas--; slotSet(sc, a.slot, K().canFor(canGas(item) + 1));
+        log(s, sc.name + ' siphons 1 gas into the can (' + (canGas(item) + 1) + ' of 2). The car has ' + c.gas + ' left.');
+        return null;
+      }
+      case 'pour': {
+        const item = slotGet(sc, a.slot);
+        if (a.slot !== 'h0' && a.slot !== 'h1') return 'The can must be in your hand.';
+        if (!isCan(item) || canGas(item) < 1) return 'That can is empty.';
+        if (sc.pour) return 'Finish the trail you\u2019re laying first.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        slotSet(sc, a.slot, K().canFor(canGas(item) - 1));
+        startTrail(s, sc);
+        log(s, sc.name + ' starts pouring a gas trail: this zone and the next 2 they enter.');
+        return null;
+      }
+      case 'drop': {
+        const item = slotGet(sc, a.slot);
+        if (!item) return 'Empty slot.';
+        slotSet(sc, a.slot, null);
+        s.items.push({ id: s.nItem++, cell: sc.cell, item });
+        log(s, sc.name + ' drops the ' + K().gear[item].name + '.');
+        return null;
+      }
+      case 'pickup': {
+        const it = (s.items || []).find(x => x.id === a.item && x.cell === sc.cell);
+        if (!it) return 'Nothing to pick up here.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        s.items = s.items.filter(x => x !== it);
+        log(s, sc.name + ' picks up the ' + K().gear[it.item].name + '.', 'loot');
+        s.queue.push({ kind: 'items', sid: sc.id, items: [it.item] });
+        return null;
+      }
+      case 'putdown': {
+        const b = (s.bodies || []).find(x => x.sid === a.body && x.cell === sc.cell && !x.downed);
+        if (!b) return 'No body to put down here.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        b.downed = true;
+        log(s, sc.name + ' makes sure ' + b.name + ' won\u2019t get back up.');
+        return null;
+      }
+      case 'pick': {
+        if (!has(sc, 'locksmith')) return 'Only a locksmith can pick that lock.';
+        if (!lockedDoorsNear(s, sc).includes(a.door)) return 'No padlocked door there.';
+        if (!spend(s, sc, { n: 3 })) return 'Picking the lock takes 3 actions.';
+        const c = a.door.split('-').map(Number).find(c => s.map.cells[c].t === 'room' && s.map.buildings[s.map.cells[c].b].locked != null);
+        const b = s.map.buildings[s.map.cells[c].b];
+        b.locked = null;
+        log(s, sc.name + ' picks the padlocks on the ' + b.name + '. No keycard needed.', 'loot');
+        return null;
+      }
+      case 'terminal': {
+        const t = (s.terminals || []).find(x => x.id === a.t && x.cell === sc.cell);
+        if (!t) return 'No terminal here.';
+        if (t.used === s.round) return 'That terminal has been worked this round.';
+        const n = has(sc, 'locksmith') ? 1 : 2;
+        if (actionsLeft(sc) < n) return 'Working the terminal takes ' + n + ' actions.';
+        let msg = null;
+        if (t.bridge != null) {
+          const br = s.bridges[t.bridge];
+          if (!br) return 'This terminal isn\u2019t wired to anything.';
+          if (!powered(s)) return 'No power. Get the generator running.';
+          if (a.op === 'lower') {
+            if (br.lowered || br.pending) return 'The bridge is already coming down.';
+            br.progress++; t.used = s.round;
+            if (br.progress >= 2) { br.pending = 'lower'; msg = 'The bridge comes down at the end of this round.'; }
+            else msg = 'The bridge starts to lower (1 of 2). Work the terminal again next round.';
+          } else if (a.op === 'raise') {
+            if (!br.lowered || br.pending) return 'The bridge isn\u2019t down.';
+            br.pending = 'raise'; t.used = s.round; msg = 'The bridge rises at the end of this round. Anything on it falls.';
+          } else return 'Unknown terminal command.';
+        } else {
+          const tr = (s.trains || []).find(x => x.track === t.track);
+          if (!tr || tr.none) return 'No train runs on this line.';
+          if (a.op === 'hold') { if (!tr.here) return 'No train in the station.'; tr.leaveAfter = Math.max(tr.leaveAfter || s.round, s.round) + 1; msg = 'The train is held one more round.'; }
+          else if (a.op === 'call') { if (tr.here) return 'The train is already here.'; if (tr.called) return 'A train is already called.'; tr.called = true; msg = 'A train is called: it pulls in at the end of this round' + ((s.barricades || []).some(b => s.map.cells[b.cell].t === 'rail' && tkOf(s, b.cell) === t.track) ? ', once the track is clear.' : '.'); }
+          else if (a.op === 'send') { if (!tr.here) return 'No train in the station.'; tr.leaveAfter = s.round; msg = 'The train will leave at the end of this round (not with anyone aboard).'; }
+          else return 'Unknown terminal command.';
+          t.used = s.round;
+        }
+        spend(s, sc, { n });
+        log(s, sc.name + ' works the terminal. ' + msg);
+        return null;
+      }
+      case 'fuel': {
+        const g = (s.gens || []).find(x => x.id === a.g && x.cell === sc.cell), item = slotGet(sc, a.slot);
+        if (!g) return 'No generator here.';
+        if (!isCan(item) || canGas(item) < 1) return 'You need a gas can with gas in it.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        slotSet(sc, a.slot, K().canFor(canGas(item) - 1));
+        const was = g.fuel; g.fuel += 3;
+        log(s, sc.name + (was ? ' tops up the generator (' + g.fuel + ' rounds).' : ' pours gas into the generator. It coughs into life: power for ' + g.fuel + ' rounds, and it\u2019s loud.'), 'warn');
+        return null;
+      }
+      case 'board': {
+        const b = (s.boats || [])[a.boat];
+        if (!b || !neighbors(s, sc.cell).includes(b.cell) || !isLand(s, sc.cell)) return 'No boat beside you.';
+        if (!(s.docks || []).includes(sc.cell)) return 'You can only get in from a dock.';
+        if (boatCrew(s, b).length >= 2) return 'The boat only seats two.';
+        if (hollowsIn(s, sc.cell).length) return 'You can\u2019t get in with Hollow on you.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        sc.cell = b.cell; sc.boat = b.id; sc.brace = null; sc.pour = null;
+        log(s, sc.name + ' climbs into the boat.');
+        return null;
+      }
+      case 'disembark': {
+        const b = sc.boat != null && s.boats[sc.boat];
+        if (!b) return 'Not in a boat.';
+        if (!neighbors(s, b.cell).includes(a.to) || !isLand(s, a.to) || !walkable(s, a.to) || edge(s, b.cell, a.to) !== 'open' || barrAt(s, a.to)) return 'You can\u2019t get out there.';
+        if (!(s.docks || []).includes(a.to)) return 'You can only get out onto a dock.';
+        if (hollowsIn(s, a.to).length) return 'Hollow are waiting there.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        sc.boat = null; sc.cell = a.to;
+        log(s, sc.name + ' climbs out of the boat.');
+        return null;
+      }
+      case 'row': {
+        const b = sc.boat != null && s.boats[sc.boat];
+        if (!b) return 'Not in a boat.';
+        const to = a.to, x = s.map.cells[to];
+        if (!neighbors(s, b.cell).includes(to) || !x || x.t !== 'water' || s.boats.some(o => o !== b && o.cell === to)) return 'Can\u2019t row there.';
+        // It takes two to row. Each stroke spends an action, yours first, then your partner's.
+        const crew = boatCrew(s, b);
+        if (crew.length < 2) return 'It takes two to row the boat.';
+        if (actionsLeft(sc) >= 1) spend(s, sc, { n: 1 });
+        else { const p = crew.find(y => y !== sc && poolOf(s, y) > 0); if (!p) return 'Nobody aboard has an action left.'; drawFrom(s, p, null); s.active = sc.id; sc.acted = true; }
+        b.cell = to; crew.forEach(y => { y.cell = to; });
+        return null;
+      }
+      case 'rope': {
+        return 'The boat has no rope: it only moves when two people row it.';
+        const b = (s.boats || [])[a.boat];
+        if (!b || !(s.docks || []).includes(sc.cell)) return 'You need to be on a dock.';
+        if (boatCrew(s, b).length) return 'Someone is in the boat.';
+        const berth = neighbors(s, sc.cell).find(n => s.map.cells[n].t === 'water');
+        if (berth == null) return 'This dock has no water beside it.';
+        if (b.cell === berth) return 'The boat is already here.';
+        if (!spend(s, sc, { n: 1 })) return 'Not enough actions.';
+        b.cell = berth;
+        log(s, sc.name + ' hauls the empty boat back to the dock by its rope.');
+        return null;
+      }
       case 'end': {
+        // Braced against a car or in a boat: what you didn't spend stays usable for pushing or rowing this round.
+        sc.bank = sc.brace || sc.boat != null ? actionsLeft(sc) : 0;
         sc.done = true; s.active = null;
         skipEmptyPlayers(s);
         return null;
@@ -1378,6 +2426,16 @@
       if (p.kind !== 'perk' || !p.options.includes(a.choice)) return 'Not an option.';
       sc.perks.push(a.choice);
       log(s, sc.name + ' takes ' + K().perks[a.choice].name + '.', 'heat');
+      s.queue.shift();
+      return null;
+    }
+    if (a.type === 'dive') {
+      if (p.kind !== 'dive') return 'Not a dive.';
+      if (a.cell != null) {
+        if (!p.cells.includes(a.cell)) return 'Can\u2019t dive there.';
+        sc.cell = a.cell; sc.brace = null;
+        log(s, sc.name + ' dives clear of the burning car.');
+      }
       s.queue.shift();
       return null;
     }
@@ -1398,8 +2456,9 @@
   }
 
   g.DZ = {
-    newGame, apply, hollowStep, shotPreview, validateOp, autoBrief, trainHere, trainRoute, trainCfg, migrate, normSpawn, spawnWhere, barrAt, lootTable, doorLocked, objAt, bonusObjs, bonusDone, charDef, rotBlock, tileDef, tileSizeOf, hollowHp, hollowMaxHp, cratesDone, finishOp, options, canControl, rangedTargets, moveTargets, doorTargets, doorTool,
+    newGame, apply, hollowStep, shotPreview, validateOp, autoBrief, trainHere, trainRoute, trainCfg, migrate, normSpawn, spawnWhere, barrAt, lootTable, doorLocked, objAt, bonusObjs, bonusDone, charDef, rotBlock, tileDef, tileSizeOf, hollowHp, hollowMaxHp, cratesDone, exitOpen, bridgeGoalDone, finishOp, options, canControl, rangedTargets, moveTargets, doorTargets, doorTool,
     los, edge, ek, neighbors, hollowsIn, scavIn, tierOf, teamTier, maxActions, actionsLeft,
+    herdBody, herdForecast, herdPath, blastRing, gasNetwork, blastPreview, firePreview, objTargets, getCar, carEdge, walkable, bridgeDown, canGas, isCan, braceSides, burnable, dirTo, roadCell,
     currentPlayer, order, inventory, slotGet, has, getScav, living, SLOTS, buildMap,
     content: K
   };

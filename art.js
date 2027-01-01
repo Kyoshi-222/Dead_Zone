@@ -1,4 +1,4 @@
-/* Dead Zone — board art v0.19.0
+/* Dead Zone — board art v0.24.7
    Draws the map as SVG strings from game state. No rules here, no DOM writes.
    Each cell is 100 units. Decoration is seeded by cell index so it never flickers. */
 (function (g) {
@@ -33,6 +33,8 @@
       '<pattern id="pLot" width="64" height="64" patternUnits="userSpaceOnUse"><rect width="64" height="64" fill="#3a3734"/>' + specks(64, 30, ['#45413c', '#312f2c'], 61) + '</pattern>' +
       '<pattern id="pAlley" width="48" height="48" patternUnits="userSpaceOnUse"><rect width="48" height="48" fill="#2b2825"/>' + specks(48, 26, ['#34302c', '#24211f'], 71) + '</pattern>' +
       '<pattern id="pTact" width="8" height="8" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.6" fill="#7a5a10"/></pattern>' +
+      '<pattern id="pWater" width="60" height="60" patternUnits="userSpaceOnUse"><rect width="60" height="60" fill="#1f3c4a"/>' + specks(60, 14, ['#25475a', '#1a3340'], 81, 2.2) + '</pattern>' +
+      '<marker id="mArrowG" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7fcf8e"/></marker>' +
       '<pattern id="pStone" width="40" height="40" patternUnits="userSpaceOnUse"><rect width="40" height="40" fill="#5b5550"/><path d="M0 .5H40M0 20.5H40M.5 0V20M20.5 20V40" stroke="#48433f" stroke-width="1.4"/></pattern>' +
       '<pattern id="pMint" width="25" height="25" patternUnits="userSpaceOnUse"><rect width="25" height="25" fill="#56635f"/><path d="M0 .5H25M.5 0V25" stroke="#4a5652" stroke-width="1"/></pattern>' +
       '<radialGradient id="gRed"><stop offset="0" stop-color="#ff3b2a" stop-opacity=".6"/><stop offset="1" stop-color="#ff3b2a" stop-opacity="0"/></radialGradient>' +
@@ -131,6 +133,7 @@
 
   /* ---------- ground: streets, sidewalks, floors, roofs, furniture, labels ---------- */
   function ground(S) {
+    const realCars = !!(S.cars && S.cars.length);   // decor cars would be mistaken for the real ones
     const G = geo(S), { w, h, cells, rc, nb, isStreet, sameB } = G, bs = S.map.buildings;
     let o = '';
     // base fills
@@ -139,8 +142,32 @@
       let fill = 'url(#' + (TERRAIN_FILL[cell.f] || 'pAsph') + ')';
       if (cell.t === 'room') { const b = bs[cell.b]; fill = b.opened ? 'url(#' + (FLOOR[b.kind] || 'pPlank') + ')' : 'url(#pGravel)'; }
       if (cell.t === 'rail') fill = 'url(#pGravel)';
+      if (cell.t === 'water' || cell.t === 'bridge') fill = 'url(#pWater)';
       o += '<rect x="' + x + '" y="' + y + '" width="' + U + '" height="' + U + '" fill="' + fill + '"/>';
     });
+    // river banks, bridge decks (raised: a gap with the deck ends tilted up), docks
+    cells.forEach((cell, i) => {
+      const [r, c] = rc(i), x = c * U, y = r * U;
+      if (cell.t === 'water') {
+        for (let k = 0; k < 3; k++) { const wy = y + 22 + k * 28 + hsh(i, 600 + k) * 8; o += '<path d="M' + (x + 10) + ' ' + f(wy) + 'q10 -6 20 0t20 0t20 0t20 0" fill="none" stroke="#5c8ea3" stroke-width="2" opacity=".55"/>'; }
+        for (const d of 'NESW') { const n = nb(i, d); if (n < 0 || cells[n].t === 'water' || cells[n].t === 'bridge') continue;
+          const R = { N: [x, y, U, 6], S: [x, y + U - 6, U, 6], W: [x, y, 6, U], E: [x + U - 6, y, 6, U] }[d];
+          o += '<rect x="' + R[0] + '" y="' + R[1] + '" width="' + R[2] + '" height="' + R[3] + '" fill="#6b6257"/>'; }
+      }
+      if (cell.t === 'bridge') {
+        const down = !S.bridges || !S.bridges[cell.bg] || S.bridges[cell.bg].lowered;
+        const vert = (nb(i, 'N') >= 0 && cells[nb(i, 'N')].t === 'bridge') || (nb(i, 'S') >= 0 && cells[nb(i, 'S')].t === 'bridge');
+        if (down) {
+          o += '<rect x="' + x + '" y="' + y + '" width="100" height="100" fill="#5e646a"/>' + (vert
+            ? '<path d="M' + (x + 6) + ' ' + y + 'V' + (y + 100) + 'M' + (x + 94) + ' ' + y + 'V' + (y + 100) + '" stroke="#2c3135" stroke-width="7"/><path d="M' + (x + 20) + ' ' + (y + 25) + 'H' + (x + 80) + 'M' + (x + 20) + ' ' + (y + 75) + 'H' + (x + 80) + '" stroke="#4b5156" stroke-width="2"/>'
+            : '<path d="M' + x + ' ' + (y + 6) + 'H' + (x + 100) + 'M' + x + ' ' + (y + 94) + 'H' + (x + 100) + '" stroke="#2c3135" stroke-width="7"/><path d="M' + (x + 25) + ' ' + (y + 20) + 'V' + (y + 80) + 'M' + (x + 75) + ' ' + (y + 20) + 'V' + (y + 80) + '" stroke="#4b5156" stroke-width="2"/>');
+        } else {
+          o += '<rect x="' + (x + 4) + '" y="' + (y + 4) + '" width="92" height="92" fill="#0e1a20" opacity=".6"/>' +
+            '<rect x="' + (x + 8) + '" y="' + (y + 8) + '" width="84" height="84" fill="none" stroke="#d6392a" stroke-width="3" stroke-dasharray="10 8"/>';
+        }
+      }
+    });
+    (S.docks || []).forEach(dk => { const [r, c] = rc(dk), x = c * U, y = r * U; o += '<g opacity=".95">' + [0, 1, 2, 3, 4].map(k => '<rect x="' + (x + 8) + '" y="' + (y + 10 + k * 17) + '" width="84" height="13" rx="2" fill="#7a5530" stroke="#2a170a" stroke-width="1.5"/>').join('') + '</g>' + LBL(x + 50, y + 96, 'DOCK', '#2a170a', '#e8c89a', 9); });
     // streets: sidewalks along buildings, decoration
     cells.forEach((cell, i) => {
       if (cell.t !== 'street') return;
@@ -175,7 +202,7 @@
           const R = { N: [x, y, U, 7], S: [x, y + U - 7, U, 7], W: [x, y, 7, U], E: [x + U - 7, y, 7, U] }[d];
           o += '<rect x="' + R[0] + '" y="' + R[1] + '" width="' + R[2] + '" height="' + R[3] + '" fill="#000" opacity=".22"/>';
         }
-        if (hsh(i, 70) < 0.3) { const gx = x + 18 + hsh(i, 71) * 40, gy = y + 30 + hsh(i, 72) * 30; o += '<g transform="rotate(' + f(hsh(i, 73) * 40 - 20) + ' ' + f(gx + 22) + ' ' + f(gy + 10) + ')"><rect x="' + f(gx) + '" y="' + f(gy) + '" width="46" height="20" rx="3" fill="#c9cfd2" stroke="#3a4045" stroke-width="2"/><rect x="' + f(gx + 3) + '" y="' + f(gy + 3) + '" width="14" height="14" rx="2" fill="#e9eef0"/><circle cx="' + f(gx + 4) + '" cy="' + f(gy + 22) + '" r="2.5" fill="#222"/><circle cx="' + f(gx + 42) + '" cy="' + f(gy + 22) + '" r="2.5" fill="#222"/></g>'; }
+        if (hsh(i, 70) < 0.3 && !realCars) { const gx = x + 18 + hsh(i, 71) * 40, gy = y + 30 + hsh(i, 72) * 30; o += '<g transform="rotate(' + f(hsh(i, 73) * 40 - 20) + ' ' + f(gx + 22) + ' ' + f(gy + 10) + ')"><rect x="' + f(gx) + '" y="' + f(gy) + '" width="46" height="20" rx="3" fill="#c9cfd2" stroke="#3a4045" stroke-width="2"/><rect x="' + f(gx + 3) + '" y="' + f(gy + 3) + '" width="14" height="14" rx="2" fill="#e9eef0"/><circle cx="' + f(gx + 4) + '" cy="' + f(gy + 22) + '" r="2.5" fill="#222"/><circle cx="' + f(gx + 42) + '" cy="' + f(gy + 22) + '" r="2.5" fill="#222"/></g>'; }
         else if (hsh(i, 74) < 0.25) { const cx = x + 25 + hsh(i, 75) * 50, cy = y + 25 + hsh(i, 76) * 50; o += '<rect x="' + f(cx) + '" y="' + f(cy) + '" width="14" height="14" rx="2" fill="#5a6a72" stroke="#22292d" stroke-width="2" transform="rotate(' + f(hsh(i, 77) * 90) + ' ' + f(cx + 7) + ' ' + f(cy + 7) + ')"/>'; }
         if (hsh(i, 3) < 0.25) { const cx = x + 25 + hsh(i, 9) * 50, cy = y + 25 + hsh(i, 11) * 50; o += '<ellipse cx="' + f(cx) + '" cy="' + f(cy) + '" rx="10" ry="6" fill="#4d1511" opacity=".6"/><path d="M' + f(cx + 8) + ' ' + f(cy + 2) + 'l18 6" stroke="#4d1511" stroke-width="3" opacity=".5" stroke-linecap="round"/>'; }
         return;
@@ -185,7 +212,7 @@
         const vert = hsh(i, 80) < 0.5;
         for (let k = 1; k < 4; k++) o += vert ? '<line x1="' + (x + k * 25) + '" y1="' + (y + 6) + '" x2="' + (x + k * 25) + '" y2="' + (y + 40) + '" stroke="#d8d2c4" stroke-opacity=".55" stroke-width="2.5"/>'
           : '<line x1="' + (x + 6) + '" y1="' + (y + k * 25) + '" x2="' + (x + 40) + '" y2="' + (y + k * 25) + '" stroke="#d8d2c4" stroke-opacity=".55" stroke-width="2.5"/>';
-        if (hsh(i, 81) < 0.35) {
+        if (hsh(i, 81) < 0.35 && !realCars) {
           const col = ['#5c6e7c', '#7a3d33', '#c9a64a', '#4f6b4f', '#8a8a8a'][Math.floor(hsh(i, 82) * 5)];
           o += vert ? '<g transform="translate(' + (x + 27) + ' ' + (y + 46) + ')"><rect width="22" height="44" rx="6" fill="' + col + '" stroke="#14110e" stroke-width="2"/><rect x="3" y="8" width="16" height="9" rx="2" fill="#26323a"/><rect x="3" y="30" width="16" height="7" rx="2" fill="#26323a"/></g>'
             : '<g transform="translate(' + (x + 46) + ' ' + (y + 27) + ')"><rect width="44" height="22" rx="6" fill="' + col + '" stroke="#14110e" stroke-width="2"/><rect x="8" y="3" width="9" height="16" rx="2" fill="#26323a"/><rect x="30" y="3" width="7" height="16" rx="2" fill="#26323a"/></g>';
@@ -511,24 +538,178 @@
   }
   function exit(S, i) {
     const { w, h, rc } = geo(S), [r, c] = rc(i), x = c * U, y = r * U;
-    const ready = S.crates.filter(k => k.taken).length >= S.cratesNeeded;
+    const ready = g.DZ && g.DZ.exitOpen ? g.DZ.exitOpen(S) : S.crates.filter(k => k.taken).length >= S.cratesNeeded;
     const ang = c === 0 ? 180 : c === w - 1 ? 0 : r === 0 ? 270 : r === h - 1 ? 90 : 180;
     const ink = ready ? '#ffe08a' : '#e9dcc3';
     return '<g transform="translate(' + x + ' ' + y + ')" opacity="' + (ready ? 1 : 0.7) + '">' + (ready ? '<circle cx="50" cy="50" r="62" fill="url(#gGold)"/><rect x="4" y="4" width="92" height="92" fill="#f2c14e" fill-opacity=".14"/>' : '') +
       '<rect x="4" y="4" width="92" height="92" fill="none" stroke="' + ink + '" stroke-opacity=".7" stroke-width="3" stroke-dasharray="10 7"/>' +
       '<g transform="rotate(' + ang + ' 50 40)" stroke="' + ink + '" stroke-opacity=".85" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M56 26l14 14-14 14M38 26l14 14-14 14"/></g>' +
       '<text x="50" y="80" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="22" fill="' + (ready ? '#ffe08a' : '#efe3cb') + '" letter-spacing="3">EXIT</text>' +
-      (ready ? '' : '<text x="50" y="94" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#b9a99a">' + S.crates.filter(k => k.taken).length + '/' + S.cratesNeeded + ' CRATES</text>') + '</g>';
+      (ready ? '' : '<text x="50" y="94" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#b9a99a">' + (S.crates.filter(k => k.taken).length >= S.cratesNeeded ? 'LOWER BRIDGE' : S.crates.filter(k => k.taken).length + '/' + S.cratesNeeded + ' CRATES') + '</text>') + '</g>';
   }
-  function body(b, color, x, y) {
-    let o = '<g transform="translate(' + x + ' ' + y + ')" opacity=".95"><ellipse cx="0" cy="4" rx="22" ry="12" fill="#4d1511" opacity=".75"/><circle r="12" fill="#2a2220" stroke="' + color + '" stroke-width="2.5"/><path d="M-5 -5l10 10M5 -5l-10 10" stroke="#d6392a" stroke-width="3" stroke-linecap="round"/>' +
+  function body(b, color, x, y, rise) {
+    let o = '<g transform="translate(' + x + ' ' + y + ')" opacity=".95">' + (rise ? '<rect x="-24" y="-30" width="48" height="13" rx="3" fill="#6a1a14"/><text y="-20" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="10" fill="#ffd0c4" letter-spacing="1">WILL RISE</text>' : '') + '<ellipse cx="0" cy="4" rx="22" ry="12" fill="#4d1511" opacity=".75"/><circle r="12" fill="#2a2220" stroke="' + color + '" stroke-width="2.5"/><path d="M-5 -5l10 10M5 -5l-10 10" stroke="#d6392a" stroke-width="3" stroke-linecap="round"/>' +
       '<text y="26" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#cdbfae" paint-order="stroke" stroke="#120e0c" stroke-width="3">' + b.name + '</text>';
     if (b.items && b.items.length) o += '<g transform="translate(-24 -18)"><circle r="12" fill="url(#gGold)"/><path d="M-8 -3h16l-2.5 12h-11z" fill="#9a7440" stroke="#2a1a0c" stroke-width="1.6" stroke-linejoin="round"/><path d="M-4 -3q4 -7 8 0" stroke="#2a1a0c" fill="none" stroke-width="1.6"/><text y="6.5" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="10" fill="#fff4dc">' + b.items.length + '</text></g>';
     return o + '</g>';
   }
+  /* ---------- objects and hazards: cars, gas, fire, items, generators, terminals, boats, the herd ---------- */
+  const LBL = (x, y, txt, bg, fg, sz) => { sz = sz || 11; const wd = txt.length * sz * 0.62 + 10; return '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + f(x - wd / 2) + '" y="' + f(y - sz) + '" width="' + f(wd) + '" height="' + (sz + 5) + '" rx="3" fill="' + bg + '" opacity=".92"/><text x="' + f(x) + '" y="' + f(y + 0.5) + '" text-anchor="middle" font-size="' + sz + '" fill="' + fg + '" letter-spacing=".6">' + esc(txt) + '</text></g>'; };
+  const CARCOL = ['#7d2f2b', '#2f4f6b', '#5a5d61', '#6b5a2f', '#3d5b3f', '#6a3d5f'];
+  // Where a car sits in its zone: the centre, or pressed against a side (that edge is blocked).
+  const carPos = (x, y, spot) => ({ C: [x + 50, y + 46, 0], N: [x + 50, y + 22, 0], S: [x + 50, y + 78, 0], W: [x + 22, y + 50, 90], E: [x + 78, y + 50, 90] }[spot] || [x + 50, y + 46, 0]);
+  function carSvg(c, x, y, editor) {
+    const [cx, cy, rot] = carPos(x, y, c.spot), col = CARCOL[c.id % CARCOL.length];
+    let o = '<g transform="translate(' + cx + ' ' + cy + ') rotate(' + rot + ') scale(1.25)">';
+    o += '<rect x="-34" y="-17" width="68" height="34" rx="9" fill="#000" opacity=".35" transform="translate(3 4)"/>';
+    if (c.wreck) {
+      o += '<rect x="-33" y="-16" width="66" height="32" rx="8" fill="#1c1a18" stroke="#000" stroke-width="2"/><rect x="-16" y="-12" width="30" height="24" rx="4" fill="#2b2622"/>' +
+        '<path d="M-28 -10l8 6M10 8l12 4M-6 -13l4 9" stroke="#3a1c10" stroke-width="2"/><circle cx="-6" cy="0" r="9" fill="#555" opacity=".35"/><circle cx="4" cy="-6" r="6" fill="#777" opacity=".25"/>';
+    } else {
+      o += '<rect x="-33" y="-16" width="66" height="32" rx="9" fill="' + col + '" stroke="#120d0b" stroke-width="2.2"/>' +
+        '<rect x="-30" y="-19" width="12" height="5" rx="2" fill="#111"/><rect x="18" y="-19" width="12" height="5" rx="2" fill="#111"/><rect x="-30" y="14" width="12" height="5" rx="2" fill="#111"/><rect x="18" y="14" width="12" height="5" rx="2" fill="#111"/>' +
+        '<rect x="-14" y="-12" width="30" height="24" rx="5" fill="' + col + '" stroke="#120d0b" stroke-width="1.5" filter="brightness(1.1)"/><path d="M16 -11q6 11 0 22" fill="#8fb4c4" opacity=".55" stroke="#120d0b" stroke-width="1.2"/><path d="M-14 -11q-5 11 0 22" fill="#8fb4c4" opacity=".35" stroke="#120d0b" stroke-width="1.2"/>' +
+        '<circle cx="30" cy="-10" r="2.4" fill="#f4e6a8"/><circle cx="30" cy="10" r="2.4" fill="#f4e6a8"/>';
+      if (c.burning) o += '<g><ellipse cx="0" cy="0" rx="28" ry="16" fill="url(#gRed)"/><path d="M-12 6q-4 -14 4 -22q-2 9 5 12q2 -10 9 -14q-2 14 2 20q-8 8 -20 4z" fill="#ff7a1f" stroke="#7a1a05" stroke-width="1.2"/><path d="M-4 6q-2 -8 3 -12q0 6 4 7q1 -5 4 -7q0 8 -1 12q-5 4 -10 0z" fill="#ffd25a"/></g>';
+    }
+    o += '</g>';
+    o += '<!--b-->';
+    // status badge: HP pips (red), gas pips (gold), alarm / gutted / fuse; under the car, or beside it when it's on a side
+    const bx = rot ? (c.spot === 'W' ? cx + 34 : cx - 34) : cx, by = rot ? cy : (c.spot === 'S' ? cy - 34 : cy + 36);
+    const pip = (n, max, col) => Array.from({ length: max }, (_, k) => '<rect x="' + (k * 7) + '" y="0" width="5" height="9" rx="1" fill="' + (k < n ? col : '#3a332c') + '"/>').join('');
+    if (c.wreck) o += LBL(bx, by + 5, 'WRECK', '#1a1512', '#b8ab98', 12);
+    else {
+      const tag = c.burning ? 'FUSE' : c.sabotaged ? 'GUTTED' : c.alarm ? 'ALARM' : '';
+      const wd = 4 * 7 + 6 + 3 * 7 + (tag ? tag.length * 7.5 + 8 : 0) + 10;
+      o += '<g transform="translate(' + f(bx - wd / 2) + ' ' + f(by - 8) + ')"><rect width="' + f(wd) + '" height="17" rx="4" fill="' + (c.burning ? '#b8321f' : '#120e0c') + '" opacity=".9"/>' +
+        '<g transform="translate(5 4)">' + pip(c.hp, 4, '#e0503a') + '</g><g transform="translate(' + (5 + 28 + 6) + ' 4)">' + pip(c.gas, 3, '#e8b13a') + '</g>' +
+        (tag ? '<text x="' + f(5 + 28 + 6 + 21 + 4) + '" y="13" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="12" fill="' + (c.burning ? '#fff' : tag === 'ALARM' ? '#ff9a7a' : '#b8ab98') + '">' + tag + '</text>' : '') + '</g>';
+    }
+    return o;
+  }
+  function pushArrow(c, x, y, dir) {
+    const [cx, cy] = carPos(x, y, c.spot), d = DIRS[dir], ax = cx + d[1] * 40, ay = cy + d[0] * 40;
+    return '<path d="M' + f(cx + d[1] * 22) + ' ' + f(cy + d[0] * 22) + 'L' + f(ax) + ' ' + f(ay) + '" stroke="#7fcf8e" stroke-width="5" stroke-linecap="round" marker-end="url(#mArrowG)"/>';
+  }
+  function gasZone(i, x, y) {
+    let o = '<rect x="' + (x + 6) + '" y="' + (y + 6) + '" width="88" height="88" rx="18" fill="#c9a227" opacity=".16"/>';
+    for (let k = 0; k < 5; k++) o += '<ellipse cx="' + f(x + 18 + hsh(i, 300 + k) * 64) + '" cy="' + f(y + 18 + hsh(i, 310 + k) * 64) + '" rx="' + f(6 + hsh(i, 320 + k) * 10) + '" ry="' + f(4 + hsh(i, 330 + k) * 6) + '" fill="#d4ad2f" opacity=".45" stroke="#8a6a10" stroke-width="1"/>';
+    return o + LBL(x + 50, y + 94, 'GAS', '#8a6a10', '#fff4cc', 9);
+  }
+  function fireZone(i, x, y) {
+    let o = '<rect x="' + x + '" y="' + y + '" width="100" height="100" fill="url(#gRed)"/>';
+    for (let k = 0; k < 4; k++) {
+      const fx = x + 18 + hsh(i, 400 + k) * 64, fy = y + 30 + hsh(i, 410 + k) * 52, s = 0.8 + hsh(i, 420 + k) * 0.6;
+      o += '<g transform="translate(' + f(fx) + ' ' + f(fy) + ') scale(' + f(s) + ')" class="flick"><path d="M-10 10q-5 -14 3 -24q-1 9 5 11q1 -10 8 -15q-1 15 3 21q-8 9 -19 7z" fill="#ff6a1a" stroke="#7a1a05" stroke-width="1"/><path d="M-4 9q-2 -8 3 -12q0 6 4 6q1 -5 4 -6q0 8 -1 12q-5 3 -10 0z" fill="#ffd25a"/></g>';
+    }
+    return o;
+  }
+  function canSvg(x, y, gas) {
+    return '<g transform="translate(' + x + ' ' + y + ')"><rect x="-10" y="-12" width="20" height="24" rx="3" fill="#b8321f" stroke="#2a0c06" stroke-width="2"/><path d="M-6 -12v-5h8l4 5" fill="none" stroke="#2a0c06" stroke-width="2.5"/><path d="M-7 -6l14 12M7 -6l-14 12" stroke="#7a1a10" stroke-width="1.6"/>' +
+      '<text y="24" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="10" fill="#f4d3c8" paint-order="stroke" stroke="#120e0c" stroke-width="3">' + (gas ? gas + ' GAS' : 'EMPTY') + '</text></g>';
+  }
+  function itemSvg(it, x, y) {
+    const G = g.DZ_CONTENT.gear[it.item] || {};
+    if (/^gascan/.test(it.item)) return canSvg(x, y, G.gas);
+    return '<g transform="translate(' + x + ' ' + y + ')"><rect x="-13" y="-10" width="26" height="20" rx="4" fill="#6b5a40" stroke="#1d150b" stroke-width="2"/><path d="M-13 -2h26" stroke="#1d150b" stroke-width="1.5"/>' +
+      '<text y="24" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="10" fill="#e8dcc8" paint-order="stroke" stroke="#120e0c" stroke-width="3">' + esc((G.name || it.item).toUpperCase()) + '</text></g>';
+  }
+  function genSvg(gn, x, y) {
+    const on = gn.fuel > 0;
+    return '<g transform="translate(' + (x + 30) + ' ' + (y + 34) + ')">' + (on ? '<circle r="30" fill="url(#gGold)"/>' : '') + '<rect x="-20" y="-16" width="40" height="30" rx="4" fill="#5a6b4a" stroke="#141a10" stroke-width="2.2"/><rect x="-14" y="-10" width="16" height="18" rx="2" fill="#2e3a26"/>' +
+      '<path d="M10 -10l-6 10h6l-4 9 9 -12h-6l4 -7z" fill="' + (on ? '#ffd34d' : '#6d6a5a') + '" stroke="#141a10" stroke-width="1"/></g>' + LBL(x + 30, y + 70, on ? 'POWER \u00b7 ' + gn.fuel : 'GENERATOR', on ? '#e8b13a' : '#2a2620', on ? '#2a1d06' : '#cdbfae', 9.5);
+  }
+  function termSvg(t, x, y, S) {
+    const br = t.bridge != null ? (S.bridges || [])[t.bridge] : null, lbl = t.bridge != null ? 'BRIDGE CONTROL' : 'TRAIN CONTROL';
+    return '<g transform="translate(' + (x + 72) + ' ' + (y + 66) + ')"><rect x="-14" y="-18" width="28" height="30" rx="3" fill="#3b4652" stroke="#0e1216" stroke-width="2"/><rect x="-9" y="-13" width="18" height="11" rx="1.5" fill="' + (br && br.pending ? '#e8b13a' : '#3fb6c8') + '" opacity=".85"/>' +
+      '<circle cx="-5" cy="5" r="2.2" fill="#d6392a"/><circle cx="2" cy="5" r="2.2" fill="#7fcf8e"/><circle cx="9" cy="5" r="2.2" fill="#e8b13a"/></g>' + LBL(x + 72, y + 96, lbl, '#1b2228', '#9fd8e2', 9);
+  }
+  function boatSvg(b, x, y) {
+    return '<g transform="translate(' + (x + 50) + ' ' + (y + 54) + ')"><ellipse cx="2" cy="4" rx="40" ry="16" fill="#000" opacity=".3"/><path d="M-40 -2q4 -14 40 -14q36 0 40 14q-4 14 -40 14q-36 0 -40 -14z" fill="#8a5a32" stroke="#2a170a" stroke-width="2.4"/>' +
+      '<path d="M-32 -2q4 -9 32 -9q28 0 32 9q-4 9 -32 9q-28 0 -32 -9z" fill="#5e3c20"/><path d="M-10 -10v18M12 -10v18" stroke="#2a170a" stroke-width="3"/><path d="M-44 -18l12 8M44 -18l-12 8" stroke="#c8b48a" stroke-width="2.5" stroke-linecap="round"/></g>' +
+      LBL(x + 50, y + 92, 'BOAT \u00b7 2 SEATS', '#1d2f3a', '#bfe3f0', 9);
+  }
+  // The herd: a dense crowd in every zone it covers, its size on the head, an arrow the way it's going.
+  function herdSvg(S) {
+    const H = S.herd, D = g.DZ;
+    if (!H || !D) return '';
+    const { rc } = geo(S);
+    let o = '';
+    if (H.state === 'due' && S.round >= H.due - 2) {
+      const [r, c] = rc(H.entry), x = c * U, y = r * U, d = DIRS[H.dir], left = H.due - S.round;
+      o += '<g class="herdwarn"><rect x="' + x + '" y="' + y + '" width="100" height="100" fill="#d6392a" opacity=".22"/>';
+      for (let k = 0; k < 3; k++) { const px = x + 50 - d[1] * 30 + d[1] * k * 22, py = y + 50 - d[0] * 30 + d[0] * k * 22, ang = ANG[H.dir]; o += '<path transform="translate(' + px + ' ' + py + ') rotate(' + ang + ')" d="M-12 8l12 -12 12 12" fill="none" stroke="#ff5a3a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>'; }
+      o += LBL(x + 50, y + 16, left > 0 ? 'HERD IN ' + left : 'HERD NOW', '#b8321f', '#fff', 11) + '</g>';
+    }
+    if (H.state !== 'moving') return o;
+    const body = D.herdBody(S), zs = body.zones, head = H.trail[0], hd = head ? head.dir : 'E', dv = DIRS[hd];
+    // where it flows next Hollow phase: a faint dashed track, so you can see what's in its way
+    if (S.phase === 'players' && !S.editor) {
+      D.herdPath(S).forEach((z, k) => {
+        const [r, c] = rc(z), x = c * U, y = r * U;
+        o += '<g opacity="' + f(0.75 - k * 0.12) + '"><rect x="' + (x + 6) + '" y="' + (y + 6) + '" width="88" height="88" rx="16" fill="#ff5a3a" fill-opacity=".08" stroke="#ff5a3a" stroke-width="2.5" stroke-dasharray="7 7"/>' +
+          '<path transform="translate(' + (x + 50) + ' ' + (y + 50) + ') rotate(' + ANG[hd] + ')" d="M-10 6l10 -10 10 10" fill="none" stroke="#ff5a3a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></g>';
+      });
+    }
+    // the mass: one dark, merged body under the crowd (group opacity, so overlaps don't darken)
+    o += '<g opacity=".62">' + zs.map(z => { const [r, c] = rc(z); return '<rect x="' + (c * U - 2) + '" y="' + (r * U - 2) + '" width="104" height="104" rx="30" fill="#2a0c09"/>'; }).join('') + '</g>';
+    // dust kicked up behind it
+    zs.slice(-2).forEach(z => { const [r, c] = rc(z), x = c * U + 50 - dv[1] * 40, y = r * U + 50 - dv[0] * 40; o += '<ellipse cx="' + f(x) + '" cy="' + f(y) + '" rx="' + (dv[1] ? 14 : 34) + '" ry="' + (dv[0] ? 14 : 34) + '" fill="#8a7a66" opacity=".16"/>'; });
+    // the crowd: each chunk keeps its own look as it moves, so it reads as the same bodies flowing along
+    const figs = [];
+    zs.forEach((z, j) => {
+      const [r, c] = rc(z), x = c * U, y = r * U, id = (H.steps || 0) * 2 - j + 1000, lead = j < 2;
+      const n = lead ? 8 : 7;
+      for (let i = 0; i < n; i++) {
+        const gx = i % 3, gy = Math.floor(i / 3);
+        const px = x + 18 + gx * 32 + (hsh(id, 700 + i) - 0.5) * 18 + dv[1] * (lead ? 6 : 0), py = y + 12 + gy * 30 + (hsh(id, 720 + i) - 0.5) * 14 + dv[0] * (lead ? 6 : 0);
+        const sz = 30 + hsh(id, 740 + i) * 8, rot = (hsh(id, 760 + i) - 0.5) * 16 + dv[1] * 6, sym = hsh(id, 780 + i) < 0.12 ? 'hv-sprinter' : 'hv-shambler';
+        figs.push({ py, svg: '<use href="#' + sym + '" x="' + f(px - sz / 2) + '" y="' + f(py - sz / 2) + '" width="' + f(sz) + '" height="' + f(sz) + '" transform="rotate(' + f(rot) + ' ' + f(px) + ' ' + f(py) + ')"/>' });
+      }
+    });
+    figs.sort((a, b) => a.py - b.py);
+    o += '<g class="herdbob">' + figs.map(x => x.svg).join('') + '</g>';
+    // its size and its heading, at the front
+    if (head && head.c != null) {
+      const [r, c] = rc(head.c), x = c * U, y = r * U;
+      o += '<path transform="translate(' + (x + 50 + dv[1] * 44) + ' ' + (y + 50 + dv[0] * 44) + ') rotate(' + ANG[hd] + ')" d="M-15 9l15 -15 15 15" fill="none" stroke="#120e0c" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '<path transform="translate(' + (x + 50 + dv[1] * 44) + ' ' + (y + 50 + dv[0] * 44) + ') rotate(' + ANG[hd] + ')" d="M-15 9l15 -15 15 15" fill="none" stroke="#ff5a3a" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>';
+      const riders = H.riders && H.riders.length ? ' \u00b7 ' + H.riders.map(r2 => r2.name).join(', ') : '';
+      o += LBL(x + 50, y + (dv[0] > 0 ? 96 : 14), 'HERD ' + H.hp + riders, '#b8321f', '#fff', 13);
+    }
+    // what it will do to the squad next Hollow phase: a badge only where someone is standing
+    if (S.phase === 'players' && !S.editor) {
+      const fc = D.herdForecast(S), seen = {};
+      (S.scav || []).forEach(x => {
+        if (x.dead || x.escaped || x.boat != null || seen[x.cell]) return;
+        const n = fc[x.cell]; seen[x.cell] = 1;
+        if (!n) return;
+        const [r, c] = rc(x.cell);
+        o += '<g transform="translate(' + (c * U + 50) + ' ' + (r * U + 6) + ')"><rect x="-34" y="-2" width="68" height="20" rx="5" fill="#b8321f" stroke="#120e0c" stroke-width="2"/><text y="13" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="13" fill="#fff" letter-spacing=".5">HERD \u2212' + n + '</text></g>';
+      });
+    }
+    return o;
+  }
+  function objects(S) {
+    const { rc } = geo(S);
+    let o = '';
+    Object.keys(S.gas || {}).forEach(k => { const [r, c] = rc(+k); o += gasZone(+k, c * U, r * U); });
+    (S.items || []).forEach((it, k) => { const [r, c] = rc(it.cell); o += itemSvg(it, c * U + 26 + (k % 2) * 10, r * U + 70); });
+    (S.gens || []).forEach(gn => { const [r, c] = rc(gn.cell); o += genSvg(gn, c * U, r * U); });
+    (S.terminals || []).forEach(t => { const [r, c] = rc(t.cell); o += termSvg(t, c * U, r * U, S); });
+    (S.boats || []).forEach(b => { const [r, c] = rc(b.cell); o += boatSvg(b, c * U, r * U); });
+    (S.cars || []).forEach(c => { if (c.gone) return; const [r, cc] = rc(c.cell); o += carSvg(c, cc * U, r * U, S.editor); });
+    // push arrows for braced scavengers
+    const shown = {};
+    (S.scav || []).forEach(x => { if (!x.brace || x.dead) return; const c = (S.cars || []).find(y => y.id === x.brace.car && !y.gone); if (!c || shown[c.id + x.brace.side]) return; shown[c.id + x.brace.side] = 1; const [r, cc] = rc(c.cell); o += pushArrow(c, cc * U, r * U, ({ N: 'S', S: 'N', E: 'W', W: 'E' })[x.brace.side]); });
+    Object.keys(S.fires || {}).forEach(k => { const [r, c] = rc(+k); o += fireZone(+k, c * U, r * U); });
+    o += herdSvg(S);
+    return o;
+  }
   function marks(S) {
     const { rc } = geo(S);
     let o = '';
+    o += objects(S);
     const railAway = c => !S.editor && trainAway(S, c);
     const rg = (cell, svg) => (S.map.cells[cell].t === 'rail' ? '<g class="onrail tk' + tkOf(S, cell) + '">' + svg + '</g>' : svg);
     S.breaches.forEach(b => { if (railAway(b.cell)) return; const [r, c] = rc(b.cell); o += rg(b.cell, breach(b.cell, c * U, r * U, b.active)); });
@@ -549,7 +730,7 @@
       o += rg(ob.cell, objIcon(ob.type, c * U + 64, r * U + 6) + '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c * U + 96 - wd) + '" y="' + (r * U + 39) + '" width="' + wd + '" height="15" rx="3" fill="' + st[0] + '"/><text x="' + (c * U + 96 - wd / 2) + '" y="' + (r * U + 50.5) + '" text-anchor="middle" font-size="11" fill="' + st[1] + '" letter-spacing="1">' + lab + '</text></g>');
     });
     const bodies = S.bodies || S.scav.filter(x => x.dead).map(x => ({ sid: x.id, name: x.name, cell: x.cell, items: [] }));
-    bodies.forEach(b => { const [r, c] = rc(b.cell); o += body(b, (S.scav.find(x => x.id === b.sid) || {}).color || '#888', c * U + 70, r * U + 70); });
+    bodies.forEach(b => { const [r, c] = rc(b.cell); o += body(b, (S.scav.find(x => x.id === b.sid) || {}).color || '#888', c * U + 70, r * U + 70, S.deadRise && !b.downed && !b.burned); });
     for (const k in S.racket) {
       const n = S.racket[k]; if (!n) continue;
       const [r, c] = rc(+k), x = c * U + 4, y = r * U + 72;
@@ -620,6 +801,17 @@
       case 'dormant': return wrap(breach(5, 0, 2, false));
       case 'exit': return wrap('<rect width="100" height="100" fill="url(#pAsph)"/><g stroke="#e9dcc3" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(180 50 38)"><path d="M56 24l14 14-14 14M38 24l14 14-14 14"/></g><text x="50" y="82" text-anchor="middle" font-family="Barlow Condensed,sans-serif" font-weight="700" font-size="24" fill="#efe3cb">EXIT</text>');
       case 'body': return wrap('<g transform="scale(1.55)">' + body({ name: 'Dex', items: ['a', 'b'] }, '#3fb6c8', 38, 30) + '</g>');
+      case 'car': return wrap('<rect width="100" height="100" fill="url(#pAsph)"/>' + carSvg({ id: 0, spot: 'C', hp: 4, gas: 3, alarm: true }, 0, 4).split('<!--b-->')[0]);
+      case 'wreck': return wrap('<rect width="100" height="100" fill="url(#pAsph)"/>' + carSvg({ id: 0, spot: 'C', hp: 4, gas: 0, wreck: true }, 0, 4).split('<!--b-->')[0]);
+      case 'gas': return wrap('<rect width="100" height="100" fill="url(#pAsph)"/>' + gasZone(3, 0, -6).replace(/<g font-family[\s\S]*$/, ''));
+      case 'fire': return wrap('<rect width="100" height="100" fill="url(#pAsph)"/>' + fireZone(5, 0, 0));
+      case 'gascan': return wrap('<rect width="100" height="100" fill="#2b2420"/><g transform="translate(50 46) scale(2)">' + canSvg(0, 0, 0).replace(/<text[\s\S]*?<\/text>/, '') + '</g>');
+      case 'generator': return wrap('<rect width="100" height="100" fill="#2b2420"/>' + genSvg({ fuel: 3 }, 20, 16).replace(/<g font-family[\s\S]*$/, ''));
+      case 'terminal': return wrap('<rect width="100" height="100" fill="#2b2420"/><g transform="translate(-22 -22) scale(1.2)">' + termSvg({}, 0, 0, {}).replace(/<g font-family[\s\S]*$/, '') + '</g>');
+      case 'water': return wrap('<rect width="100" height="100" fill="url(#pWater)"/><path d="M10 40q10 -6 20 0t20 0t20 0t20 0M10 68q10 -6 20 0t20 0t20 0t20 0" fill="none" stroke="#5c8ea3" stroke-width="2" opacity=".6"/>');
+      case 'boat': return wrap('<rect width="100" height="100" fill="url(#pWater)"/>' + boatSvg({}, 0, -4).replace(/<g font-family[\s\S]*$/, ''));
+      case 'bridge': return wrap('<rect width="100" height="100" fill="url(#pWater)"/><rect x="0" y="22" width="100" height="56" fill="#5e646a"/><path d="M0 26H100M0 74H100" stroke="#2c3135" stroke-width="7"/>');
+      case 'herd': return wrap('<rect width="100" height="100" fill="#5a1810" opacity=".5"/>' + Array.from({ length: 9 }, (_, i) => { const hx = 16 + hsh(i, 500) * 68, hy = 16 + hsh(i, 510) * 68; return '<circle cx="' + f(hx) + '" cy="' + f(hy) + '" r="8" fill="' + (i % 3 ? '#8c9a7d' : '#6f7d62') + '" stroke="#14110e" stroke-width="1.6"/>'; }).join(''));
       case 'racket': return wrap('<g transform="translate(18 36) scale(1.6)"><rect width="40" height="22" rx="11" fill="#e8b13a" stroke="#3a2a0a" stroke-width="2"/><path d="M8 8h4l5-4v14l-5-4H8z" fill="#2a1d06"/><path d="M21 7q3 4 0 8M24 5q5 6 0 12" stroke="#2a1d06" stroke-width="1.8" fill="none"/><text x="33" y="16" text-anchor="middle" font-family="Barlow Condensed,sans-serif" font-weight="700" font-size="14" fill="#2a1d06">2</text></g>');
     }
     return '';
