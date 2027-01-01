@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.25.12
+/* Dead Zone — UI v0.25.13
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -799,9 +799,10 @@
     el.style.display = idle ? 'none' : '';
     if (idle) { el.innerHTML = ''; return; }
     // quick picker: this player's scavengers still in the fight
-    const mine = S.scav.filter(x => x.owner === cp && !x.dead && !x.escaped);
+    // everyone still in the fight: this player's first, then the rest greyed (still selectable, to check gear and stats)
+    const alive = S.scav.filter(x => !x.dead && !x.escaped), mine = alive.filter(x => x.owner === cp).concat(alive.filter(x => x.owner !== cp));
     const picker = '<div class="pick">' + mine.map(x => {
-      const st = x.done ? 'done' : S.active === x.id ? 'acting' : (D.maxActions(x) - x.used) + ' act';
+      const st = x.owner !== cp ? esc(S.players[x.owner].name) : x.done ? 'done' : S.active === x.id ? 'acting' : (D.maxActions(x) - x.used) + ' act';
       return '<button data-sid="' + x.id + '" class="' + (x.id === ui.sel ? 'sel' : '') + ' ' + scState(x) + '" style="--pc:' + PCOL[x.owner] + '" title="Select ' + esc(x.name) + '"><i>' + DZ_ART.portrait(x) + '</i>' + esc(x.name) + ' <small>' + st + '</small></button>';
     }).join('') + '</div>';
     if (!sc) { el.innerHTML = '<div class="ahead">' + picker + '</div>'; return; }

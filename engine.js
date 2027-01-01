@@ -1,4 +1,4 @@
-/* Dead Zone — rules engine v0.25.12
+/* Dead Zone — rules engine v0.25.13
    Pure game logic: no DOM. Game state is plain JSON; every change goes through
    DZ.apply(state, action) or DZ.hollowStep(state). Dice come from a seeded RNG stored
    in the state, so a saved state replays identically (undo can't be used to re-roll),
