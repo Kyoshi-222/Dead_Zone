@@ -1,4 +1,4 @@
-/* Dead Zone — rules engine v0.25.13
+/* Dead Zone — rules engine v0.26.1
    Pure game logic: no DOM. Game state is plain JSON; every change goes through
    DZ.apply(state, action) or DZ.hollowStep(state). Dice come from a seeded RNG stored
    in the state, so a saved state replays identically (undo can't be used to re-roll),
@@ -1092,7 +1092,7 @@
   /* ---------- Action helpers (also used by the UI to show options) ---------- */
   function canControl(s, sc) {
     return s.phase === 'players' && !s.queue.length && sc && !sc.dead && !sc.escaped && !sc.done &&
-      sc.owner === currentPlayer(s) && (s.active == null || s.active === sc.id);
+      sc.owner === currentPlayer(s);  // any of your scavengers, in any order: switching between them is free
   }
 
   function cost(sc, base, freeKey) {
@@ -1103,7 +1103,9 @@
     sc.used += c.n;
     if (c.free) sc.freeUsed[c.free] = true;
     sc.acted = true;
-    s.active = sc.id;
+    // the free-swap window after reorganizing closes once you do something else, including acting with someone else
+    if (s.active != null && s.active !== sc.id) { const p = getScav(s, s.active); if (p) p.reorg = false; }
+    s.active = sc.id;   // the one that acted last; several can be mid-activation at once
     if (!isReorg) sc.reorg = false;
     return true;
   }
@@ -1950,8 +1952,33 @@
     const err = applyAction(s, a);
     if (!err) cleanBraces(s);
     // Whatever happened (a death in the squad's turn, say), move on if the current player has nobody left to act.
+    if (!err) autoEnd(s, a.sid);
     if (!err && s.phase === 'players' && !s.queue.length && (s.active == null || !canControl(s, getScav(s, s.active)))) { if (s.active != null && getScav(s, s.active).dead) s.active = null; skipEmptyPlayers(s); }
     return err;
+  }
+  // Out of actions with nothing free left to do: the activation ends on its own.
+  // Free things that keep it open: a free-move/melee/ranged/scavenge perk still unused and usable, escaping
+  // through an open EXIT, free swaps right after reorganizing, or rowing on a partner's actions.
+  // (Dropping or discarding gear doesn't count.)
+  function hasFreeAction(s, sc) {
+    const o = options(s, sc);
+    if (!o) return false;
+    if (o.moves.length || o.melee.length || o.ranged.length || o.scavenge || o.escape || sc.reorg) return true;
+    if (sc.boat != null && s.boats[sc.boat]) {
+      const b = s.boats[sc.boat];
+      if (boatCrew(s, b).length >= 2 && boatCrew(s, b).some(y => y !== sc && poolOf(s, y) > 0) &&
+        neighbors(s, b.cell).some(n => s.map.cells[n].t === 'water' && !s.boats.some(x => x.cell === n))) return true;
+    }
+    return false;
+  }
+  function autoEnd(s, sid) {
+    if (s.phase !== 'players' || s.queue.length || sid == null) return;
+    const sc = getScav(s, sid);
+    if (!sc || sc.dead || sc.escaped || sc.done || !sc.acted || sc.owner !== currentPlayer(s) || actionsLeft(sc) > 0) return;
+    if (hasFreeAction(s, sc)) return;
+    sc.bank = 0; sc.done = true; if (s.active === sc.id) s.active = null;
+    log(s, sc.name + ' is out of actions. Activation over.');
+    skipEmptyPlayers(s);
   }
   function applyAction(s, a) {
     s.fx = [];
@@ -1962,7 +1989,6 @@
     const sc = getScav(s, a.sid);
     if (a.type === 'select') {
       if (!sc || sc.dead || sc.done || sc.owner !== currentPlayer(s)) return 'Can\u2019t pick that scavenger now.';
-      if (s.active != null && s.active !== sc.id) return 'Finish ' + getScav(s, s.active).name + '\u2019s activation first.';
       return null;
     }
     if (!canControl(s, sc)) return 'That scavenger can\u2019t act right now.';
@@ -2191,7 +2217,7 @@
       case 'escape': {
         const o = options(s, sc);
         if (!o.escape) return o.escapeWhy || 'Stand on the EXIT to escape.';
-        sc.escaped = true; sc.done = true; s.active = null;
+        sc.escaped = true; sc.done = true; if (s.active === sc.id) s.active = null;
         log(s, sc.name + ' escapes through the EXIT. Safe.', 'win');
         if (!living(s).length) { finishOp(s); return null; }
         skipEmptyPlayers(s);
@@ -2447,7 +2473,7 @@
       case 'end': {
         // Braced against a car or in a boat: what you didn't spend stays usable for pushing or rowing this round.
         sc.bank = sc.brace || sc.boat != null ? actionsLeft(sc) : 0;
-        sc.done = true; s.active = null;
+        sc.done = true; if (s.active === sc.id) s.active = null;
         skipEmptyPlayers(s);
         return null;
       }

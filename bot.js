@@ -1,4 +1,4 @@
-/* Dead Zone — bots v0.25.13
+/* Dead Zone — bots v0.26.1
    Simple, readable bots for watching the flow of an op and for testing ops in bulk.
    A bot never cheats: it only uses DZ.options() and the same actions a player can take, and it says why it
    did each thing. It plays sensibly but simply — it grabs objectives, fights what's in reach, heals, keeps
@@ -629,7 +629,7 @@
     if (s.queue.length) return Object.assign(choose(s), { sid: s.queue[0].sid, choice: true });
     if (s.phase === 'hollows') return { hollows: true };
     const P = d.currentPlayer(s);
-    let sc = s.active != null ? d.getScav(s, s.active) : null;
+    let sc = s.active != null && d.canControl(s, d.getScav(s, s.active)) ? d.getScav(s, s.active) : null;
     if (!sc) {
       // braced pushers go last so their friends can come and join them; then whoever is in the most danger
       const ready = s.scav.filter(x => d.canControl(s, x));
@@ -648,6 +648,9 @@
   function step(s, mv) {
     const d = D();
     let err = d.apply(s, mv.action);
+    // the rules can end an activation on their own (out of actions): start the step count fresh next time
+    const me = mv.sid != null && d.getScav(s, mv.sid);
+    if (me && me.done) me.botSteps = 0;
     if (err && !mv.choice && mv.action.type !== 'end') {
       const sc = d.getScav(s, mv.sid);
       if (sc) { sc.botSteps = 0; err = d.apply(s, { type: 'end', sid: sc.id }); }

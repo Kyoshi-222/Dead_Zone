@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.25.13
+/* Dead Zone — UI v0.26.1
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -61,13 +61,21 @@
   const cellXY = c => ({ r: Math.floor(c / S.map.w), c: c % S.map.w });
 
   /* ---------- acting ---------- */
+  // Undo only takes back movement (and ending an activation while the turn is still yours). Any other action,
+  // by anyone, is a line in the sand: the undo history is cleared, so you can't undo past an attack, a search,
+  // a door, or a move made before someone else acted.
+  const UNDOABLE = new Set(['move', 'row', 'board', 'disembark', 'end']);
+  function recordUndo(a, before, cpBefore) {
+    const ok = a && UNDOABLE.has(a.type) && S.phase === 'players' && !S.queue.length && D.currentPlayer(S) === cpBefore;
+    if (ok) { undo.push(before); if (undo.length > 80) undo.shift(); } else undo = [];
+  }
   function act(a) {
     if (ui.busy || !S || ui.preview) return false;
-    const before = JSON.stringify(S);
+    const before = JSON.stringify(S), cpBefore = D.currentPlayer(S);
     const err = D.apply(S, a);
     if (err) { toast(err); return false; }
     hideCombat();
-    undo.push(before); if (undo.length > 80) undo.shift();
+    recordUndo(a, before, cpBefore);
     if (a.type !== 'swap') ui.slot = null;
     ui.mode = null;
     save(); render(); fx();
@@ -110,13 +118,13 @@
     if (mv.hollows) return flow();
     const sc = D.getScav(S, mv.sid);
     const line = mv.choice ? mv.why : (sc ? sc.name + ' ' : '') + mv.why;
-    const before = JSON.stringify(S);
+    const before = JSON.stringify(S), cpBefore = D.currentPlayer(S);
     const err = DZ_BOT.step(S, mv);
     if (err) { ui.botPaused = true; toast('The bot got stuck: ' + err + ' Paused.'); render(); return; }
     hideCombat();
     S.log.push({ r: S.round, m: '\u25B8 ' + line, k: 'bot' });
     ui.botWhy = line;
-    undo.push(before); if (undo.length > 80) undo.shift();
+    recordUndo(mv.choice ? null : mv.action, before, cpBefore);
     if (sc && !sc.dead && !sc.escaped) ui.sel = sc.id;
     ui.mode = null; ui.slot = null;
     save(); render(); fx();
@@ -204,9 +212,10 @@
   }
 
   function autoSelect() {
-    if (S.active != null) { ui.sel = S.active; return; }
     const cur = selScav();
     if (cur && D.canControl(S, cur)) return;
+    const last = S.active != null && D.getScav(S, S.active);
+    if (last && D.canControl(S, last)) { ui.sel = last.id; return; }
     const cp = D.currentPlayer(S);
     const n = S.scav.find(x => x.owner === cp && !x.dead && !x.done);
     if (n) ui.sel = n.id;
@@ -635,7 +644,7 @@
   function scState(x) {
     if (ui.preview || S.phase !== 'players' || x.dead || x.escaped) return '';
     if (x.done) return 'done';
-    if (S.active === x.id) return 'acting';
+    if (x.acted) return 'acting';
     if (S.players.length > 1 && x.owner !== D.currentPlayer(S)) return 'other';
     return '';
   }
@@ -647,10 +656,9 @@
     if (ui.preview) { h = 'Ready when you are'; msg = 'Set up your squad to begin.'; }
     else if (S.phase === 'players') {
       h = S.players.length > 1 ? p.name + '\u2019s turn' : 'Your turn';
-      const act = S.active != null && D.getScav(S, S.active);
       const left = S.scav.filter(x => x.owner === cp && !x.dead && !x.escaped && !x.done).map(x => x.name);
-      msg = act ? act.name + ' is acting. Spend actions, then press End activation.'
-        : left.length + ' scavenger' + (left.length === 1 ? '' : 's') + ' still to act. Pick one, then act.';
+      const mid = S.scav.filter(x => x.owner === cp && x.acted && !x.done && !x.dead && !x.escaped).length;
+      msg = left.length + ' scavenger' + (left.length === 1 ? '' : 's') + ' still to act' + (mid ? ' (' + mid + ' mid-activation)' : '') + '. Switch between them freely; press End activation when each is finished.';
       if (botPlayer(cp)) { h = (S.players.length > 1 ? p.name + ' (bot)' : 'Bots') + (ui.botPaused ? ' \u00b7 paused' : ' playing'); msg = ui.botWhy || 'Thinking\u2026'; }
     } else if (S.phase === 'hollows') { h = 'The Hollow move'; msg = 'Attacks, then movement, then the breaches surge.'; }
     else if (S.phase === 'won') { h = 'Op complete'; msg = S.result; }
@@ -785,8 +793,7 @@
 
   function whyIdle(sc) {
     return sc.dead ? 'Fallen.' : sc.escaped ? 'Escaped. Safe and out of the fight.' : S.phase !== 'players' ? '' : sc.done ? 'Done for this round.' :
-      sc.owner !== D.currentPlayer(S) ? 'Waits for ' + S.players[sc.owner].name + '\u2019s turn.' :
-      S.active != null ? 'Waiting for ' + D.getScav(S, S.active).name + ' to finish.' : '';
+      sc.owner !== D.currentPlayer(S) ? 'Waits for ' + S.players[sc.owner].name + '\u2019s turn.' : '';
   }
 
   /* ---------- action bar (under the board) ---------- */
@@ -802,7 +809,7 @@
     // everyone still in the fight: this player's first, then the rest greyed (still selectable, to check gear and stats)
     const alive = S.scav.filter(x => !x.dead && !x.escaped), mine = alive.filter(x => x.owner === cp).concat(alive.filter(x => x.owner !== cp));
     const picker = '<div class="pick">' + mine.map(x => {
-      const st = x.owner !== cp ? esc(S.players[x.owner].name) : x.done ? 'done' : S.active === x.id ? 'acting' : (D.maxActions(x) - x.used) + ' act';
+      const st = x.owner !== cp ? esc(S.players[x.owner].name) : x.done ? 'done' : (D.maxActions(x) - x.used) + ' act';
       return '<button data-sid="' + x.id + '" class="' + (x.id === ui.sel ? 'sel' : '') + ' ' + scState(x) + '" style="--pc:' + PCOL[x.owner] + '" title="Select ' + esc(x.name) + '"><i>' + DZ_ART.portrait(x) + '</i>' + esc(x.name) + ' <small>' + st + '</small></button>';
     }).join('') + '</div>';
     if (!sc) { el.innerHTML = '<div class="ahead">' + picker + '</div>'; return; }
@@ -998,7 +1005,7 @@
   function renderTeam() {
     $('team').innerHTML = S.scav.map(x => {
       const t = tierInfo(x.xp);
-      const st = x.dead ? 'dead' : x.escaped ? 'escaped' : S.phase !== 'players' ? '' : x.done ? 'done' : S.active === x.id ? 'acting \u00b7 ' + (D.maxActions(x) - x.used) + ' left' : (D.maxActions(x) - x.used) + ' actions';
+      const st = x.dead ? 'dead' : x.escaped ? 'escaped' : S.phase !== 'players' ? '' : x.done ? 'done' : x.acted ? 'acting \u00b7 ' + (D.maxActions(x) - x.used) + ' left' : (D.maxActions(x) - x.used) + ' actions';
       return '<button class="tm' + (x.id === ui.sel ? ' sel' : '') + (x.dead ? ' dead' : '') + ' ' + scState(x) + '" style="--pc:' + PCOL[x.owner] + '" data-sid="' + x.id + '"><i class="dot">' + DZ_ART.portrait(x) + '</i><span>' + esc(x.name) +
         (S.players.length > 1 ? ' <small>' + esc(S.players[x.owner].name) + '</small>' : '') + '<br><small>' + '\u2665'.repeat(Math.max(0, x.hp)) + ' \u00b7 ' + x.xp + ' heat</small></span>' +
         '<span class="heatchip" style="background:' + t.color + ';font:700 13px Barlow Condensed">' + t.id + '</span><span class="st">' + esc(st) + '</span></button>';
@@ -1282,7 +1289,7 @@
     ];
     openModal('<h2>How to play</h2>' +
       '<p><b>Goal:</b> each op sets its own (see the briefing). In Supply Run you grab all 4 supply crates, then escape through the EXIT one by one (free, when there are no Hollow on it). The op ends when nobody is left on the board and is graded by how many got out: S for everyone. You lose only if nobody escapes. The Objective panel tracks your progress.</p>' +
-      '<h3>A round</h3><ol><li><b>Scavengers.</b> Each player, starting with the Point, activates their scavengers one at a time. Finish one before starting the next.</li><li><b>Hollow.</b> Every Hollow attacks a scavenger in its zone (always hits, 1 wound) or moves 1 zone toward the scavengers it can see (the noisiest group), otherwise toward the loudest zone. Sprinters then act again. Then every active breach surges.</li><li><b>End.</b> Racket clears; the Point passes.</li></ol>' +
+      '<h3>A round</h3><ol><li><b>Scavengers.</b> Each player, starting with the Point, activates their scavengers in any order, and can switch between them mid-activation: act with one, then another, then back. Each scavenger ends its activation with End activation; the player\u2019s turn ends when all of theirs have.</li><li><b>Hollow.</b> Every Hollow attacks a scavenger in its zone (always hits, 1 wound) or moves 1 zone toward the scavengers it can see (the noisiest group), otherwise toward the loudest zone. Sprinters then act again. Then every active breach surges.</li><li><b>End.</b> Racket clears; the Point passes.</li></ol>' +
       '<h3>Actions (1 each)</h3><ul>' +
       '<li><b>Move</b> 1 zone. Leaving a zone with Hollow costs +1 action per Hollow.</li>' +
       '<li><b>Open a door</b> with a door tool in hand. Opening a building for the first time makes the Hollow inside appear: one surge card per room.</li>' +
@@ -1309,7 +1316,7 @@
       '<li><b>Boats</b> seat 2 and need both seats filled to row: 1 zone per action, from either rower. You get in and out only at a dock (1 action). The boat stays wherever it was left: it only comes back if two people row it back. Hollow can\u2019t enter water.</li></ul>' +
       '<h3>Combat</h3><p>Roll the weapon\u2019s dice; each die at or above its number is a hit. Any hit kills a Shambler or Sprinter. <b>Brutes</b> die to one hit of damage 2+; smaller hits chip their 4 HP instead. The <b>Behemoth</b> dies to one hit of damage 3+ or fire; otherwise each hit chips its 6 HP by the weapon\u2019s damage. Both <b>heal back to full at the end of every round</b>, so chip damage only counts if the squad finishes the job that round. Melee hits go where they do the most good. Ranged hits follow the <b>hit order</b>: Shamblers first, then Brutes and the Behemoth, then Sprinters. While aiming, each target zone shows how many hits it will take. Shoot into a zone with other scavengers and every miss wounds one of them. Two identical dual weapons in hand roll double dice.</p>' +
       '<h3>Glossary</h3><dl class="gloss">' + gl.map(([a, b]) => '<dt>' + a + '</dt><dd>' + b + '</dd>').join('') + '</dl>' +
-      '<h3>Reading the board</h3><p>Rooftops are sealed buildings; once a door is opened you see the rooms inside. Dashed lines are zone borders. The lit areas follow your scavengers. Hollow of one type in a zone stack into one figure with a count. The Map Legend under the board names everything (click it to open).</p><h3>Controls</h3><p>Click zones to move, glowing doors to open, red zones to shoot. Click inventory slots to swap. Keys: <b>E</b> end activation, <b>S</b> scavenge, <b>U</b> undo, <b>Esc</b> cancel. Undo restores the dice too, so redoing an attack rolls the same result.</p>' +
+      '<h3>Reading the board</h3><p>Rooftops are sealed buildings; once a door is opened you see the rooms inside. Dashed lines are zone borders. The lit areas follow your scavengers. Hollow of one type in a zone stack into one figure with a count. The Map Legend under the board names everything (click it to open).</p><h3>Controls</h3><p>Click zones to move, glowing doors to open, red zones to shoot. Click inventory slots to swap. Keys: <b>E</b> end activation, <b>S</b> scavenge, <b>U</b> undo, <b>Esc</b> cancel. Undo takes back movement only. It stops at the last real action anyone took (an attack, a search, a door, a trade...), so moves made before that are locked in.</p>' +
       '<p class="hint">Dead Zone v' + C.meta.version + ' \u00b7 rules engine, content pack and UI are separate files, so new ops, gear, enemies and themes are data changes.</p>' +
       '<div class="btns"><button class="primary" data-m="back">Got it</button></div>',
       { back: () => (ui.preview ? showSetup() : (S.queue.length ? showChoice() : closeModal())) });
@@ -1352,7 +1359,7 @@
       return;
     }
     if (tok) {
-      const moveInto = ctl && S.active === sc.id && tok.dataset.sid !== sc.id && D.moveTargets(S, sc).some(m => m.cell === i);
+      const moveInto = ctl && sc.acted && tok.dataset.sid !== sc.id && D.moveTargets(S, sc).some(m => m.cell === i);
       if (!moveInto) return pick(tok.dataset.sid);
     }
     if (ctl && D.moveTargets(S, sc).some(m => m.cell === i)) act({ type: 'move', sid: sc.id, to: i });
@@ -1363,7 +1370,6 @@
   function pick(id) {
     const sc = D.getScav(S, id);
     if (!sc) return;
-    if (S.active != null && S.active !== id && sc.owner === D.currentPlayer(S) && !sc.done) toast('Finish ' + D.getScav(S, S.active).name + '\u2019s activation first.');
     ui.sel = id; ui.mode = null; ui.slot = null;
     render();
     if (!sc.dead && !sc.escaped) scrollToCell(sc.cell, true);
