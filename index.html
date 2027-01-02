@@ -178,6 +178,7 @@ body.editing .top .topctl{display:none}
 #board.tiny .tok.ho .nm{display:none}
 .tok.sc.act::before{content:"";position:absolute;inset:-9%;border-radius:50%;border:2.5px solid #fff;box-shadow:0 0 12px #fff8;animation:ring 1.1s infinite alternate}
 @keyframes ring{from{opacity:.35}to{opacity:1}}
+.tok .kc{position:absolute;left:85%;top:15%;width:34%;transform:translate(-50%,-50%);z-index:3;filter:drop-shadow(0 1px 2px #000c);pointer-events:auto}.tok .kc svg{width:100%;height:auto;display:block}
 .tok.sc.done{filter:grayscale(.8) brightness(.62) drop-shadow(0 3px 3px #000c)}
 /* mid-activation: a soft halo in its player's colour, behind the portrait and name, until it ends */
 .tok.sc.acting::after{content:"";position:absolute;inset:-13%;z-index:-1;border-radius:50%;background:radial-gradient(circle,var(--pc) 0%,transparent 72%);box-shadow:0 0 0 2.5px var(--pc),0 0 10px var(--pc);animation:actglow 1.4s ease-in-out infinite alternate;pointer-events:none}
@@ -601,13 +602,13 @@ body.editing .top .stat{display:none}
   </defs>
 </svg>
 
-<script src="content.js?v=0.28.5"></script>
-<script src="engine.js?v=0.28.5"></script>
-<script src="art.js?v=0.28.5"></script>
-<script src="editor.js?v=0.28.5"></script>
-<script src="bot.js?v=0.28.5"></script>
-<script src="firebase-config.js?v=0.28.5"></script>
-<script src="net.js?v=0.28.5"></script>
-<script src="ui.js?v=0.28.5"></script>
+<script src="content.js?v=0.29.2"></script>
+<script src="engine.js?v=0.29.2"></script>
+<script src="art.js?v=0.29.2"></script>
+<script src="editor.js?v=0.29.2"></script>
+<script src="bot.js?v=0.29.2"></script>
+<script src="firebase-config.js?v=0.29.2"></script>
+<script src="net.js?v=0.29.2"></script>
+<script src="ui.js?v=0.29.2"></script>
 </body>
 </html>

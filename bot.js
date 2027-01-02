@@ -1,4 +1,4 @@
-/* Dead Zone — bots v0.28.5
+/* Dead Zone — bots v0.29.2
    Simple, readable bots for watching the flow of an op and for testing ops in bulk.
    A bot never cheats: it only uses DZ.options() and the same actions a player can take, and it says why it
    did each thing. It plays sensibly but simply — it grabs objectives, fights what's in reach, heals, keeps
@@ -102,6 +102,9 @@
     opt = opt || {};
     const m = s.map, n = m.cells.length, dist = new Array(n).fill(INF), hz = opt.hz || herdSet(s), fc = opt.fc || {};
     const opener = x => !!D().doorTool(x) || D().inventory(x).some(i => (gear(i) || {}).door);
+    // keycards this bot (or, in team view, anyone in the squad) carries: their buildings' padlocked doors open for them
+    const keyHolders = opt.team ? s.scav.filter(x => !x.dead && !x.escaped) : [sc];
+    const keys = new Set([].concat(...keyHolders.map(x => D().inventory(x).filter(D().isKeycard))).map(id => +id.split(':')[1]));
     const tool = opt.team ? s.scav.some(x => !x.dead && !x.escaped && opener(x)) : opener(sc), anyTool = s.scav.some(x => !x.dead && !x.escaped && opener(x)), molotov = squadHas(s, w => w.fire), boats = (s.boats || []).length > 0 && (opt.boat != null ? opt.boat : canBoat(s, sc));
     const q = [];
     goals.forEach(c => { dist[c] = 0; q.push(c); });
@@ -110,7 +113,7 @@
       let bi = 0; for (let i = 1; i < q.length; i++) if (dist[q[i]] < dist[q[bi]]) bi = i;
       const a = q.splice(bi, 1)[0];
       D().neighbors(s, a).forEach(b => {
-        const step = stepCost(s, b, a, { tool, anyTool, molotov, boats, hz, fc });
+        const step = stepCost(s, b, a, { tool, anyTool, molotov, boats, hz, fc, keys });
         if (step >= INF) return;
         if (dist[a] + step < dist[b]) { dist[b] = dist[a] + step; q.push(b); }
       });
@@ -132,7 +135,11 @@
     const e = D().edge(s, a, b);
     let c = 1;
     if (e === 'wall') return INF;
-    if (e === 'door') { if (D().doorLocked(s, D().ek(a, b)) || !k.anyTool) return INF; c += k.tool ? 1 : 4; }
+    if (e === 'door') {
+      const dk = D().ek(a, b);
+      if (D().doorLocked(s, dk)) { const lb = D().lockedBuildingOf(s, dk); if (lb == null || !k.keys || !k.keys.has(m.buildings[lb].locked)) return INF; c += 1; }
+      else { if (!k.anyTool) return INF; c += k.tool ? 1 : 4; }
+    }
     if (D().carEdge(s, a, b)) c += 10;
     if (D().barrAt(s, b) || D().barrAt(s, a)) { if (!k.molotov) return INF; c += 6; }
     if (ca.t === 'rail' || cb.t === 'rail') { const tr = (s.trains || []).some(t => t.here); if (!tr) return INF; }
@@ -192,16 +199,37 @@
   }
 
   /* ---------- what is this bot going for? ---------- */
+  function keyTargets(s) {
+    const t = [], d = D();
+    (s.objs || []).filter(o => o.type === 'key' && !o.done && o.locks != null).forEach(o => {
+      const id = 'keycard:' + o.i, name = 'the ' + (o.name || 'keycard');
+      if (!o.taken) { if (o.cell != null) t.push({ cell: o.cell, kind: 'key', name, w: o.bonus ? 0 : -4 }); return; }   // a required keycard comes first: the EXIT needs it
+      const carrier = s.scav.find(x => !x.dead && !x.escaped && d.inventory(x).includes(id));
+      if (carrier) {
+        const inside = s.map.cells.map((c, i) => i).filter(i => s.map.cells[i].t === 'room' && s.map.cells[i].b === o.locks);
+        inside.forEach(c => t.push({ cell: c, kind: 'unlock', name: 'the ' + s.map.buildings[o.locks].name, w: 0, carrier: carrier.id }));
+        return;
+      }
+      const body = (s.bodies || []).find(x => (x.items || []).includes(id));
+      if (body) t.push({ cell: body.cell, kind: 'body', name: body.name + '\u2019s body (the keycard)', w: 0 });
+      const fa = s.hollows.find(h => (h.items || []).includes(id));
+      if (fa) t.push({ cell: fa.cell, kind: 'fallen', name: 'the Fallen ' + (fa.name || '') + ' (it has the keycard)', w: 0 });
+      const gr = (s.items || []).find(x => x.item === id);
+      if (gr) t.push({ cell: gr.cell, kind: 'pickup', name: 'the dropped keycard', w: 0 });
+    });
+    return t;
+  }
   function targets(s) {
     const t = [];
     if (D().exitOpen(s)) {
       t.push({ cell: s.exit, kind: 'exit', name: 'the EXIT', w: 0 });
-      // a keycard may still be needed to reach the EXIT (it's only picked if the EXIT can't be reached)
-      (s.objs || []).filter(o => !o.done && o.type === 'key' && o.cell != null).forEach(o => t.push({ cell: o.cell, kind: 'key', name: 'the ' + (o.name || 'keycard'), w: 30 }));
+      // a bonus keycard may still be needed to reach the EXIT (it's only picked if the EXIT can't be reached)
+      keyTargets(s).forEach(k => t.push(Object.assign(k, { w: 30 })));
       return t;
     }
     s.crates.filter(c => !c.taken).forEach(c => t.push({ cell: c.cell, kind: 'crate', name: 'a crate', w: 0 }));
-    (s.objs || []).filter(o => !o.done && o.cell != null).forEach(o => t.push({ cell: o.cell, kind: o.type, name: o.type === 'key' ? 'the ' + (o.name || 'keycard') : o.type === 'survivor' ? 'the survivor' : 'the ' + (o.name || 'stash'), w: o.type === 'key' ? 0 : 3 }));
+    keyTargets(s).forEach(k => t.push(k));
+    (s.objs || []).filter(o => !o.done && !o.taken && o.type !== 'key' && o.cell != null).forEach(o => t.push({ cell: o.cell, kind: o.type, name: o.type === 'survivor' ? 'the survivor' : 'the ' + (o.name || 'stash'), w: 3 }));
     return t;
   }
   // The squad sticks together: everyone goes for the target that is nearest the squad as a whole (keys and
@@ -209,7 +237,10 @@
   function pickGoal(s, sc, cache) {
     const jg = jobGoal(s, sc);
     if (jg) { const dm = distMap(s, sc, [jg.cell]); if (dm[sc.cell] < INF) return Object.assign({ d: dm[sc.cell], dm }, jg); }
-    const ts = targets(s);
+    // carrying a keycard: take it to its building (only the carrier can open those doors)
+    const myKey = keyTargets(s).filter(t => t.kind === 'unlock' && t.carrier === sc.id);
+    if (myKey.length) { const dm = distMap(s, sc, myKey.map(t => t.cell)); if (dm[sc.cell] < INF) return Object.assign({ d: dm[sc.cell], dm }, myKey[0]); }
+    const ts = targets(s).filter(t => t.kind !== 'unlock');
     if (!ts.length) return null;
     const team = s.scav.filter(x => !x.dead && !x.escaped && x.boat == null);
     // plan with the squad's view of the map (a door counts as openable if anyone can open it), so both members
@@ -314,7 +345,7 @@
     if (o.obj.bodiesUp.length && !here.length) return A({ type: 'putdown', sid: sc.id, body: o.obj.bodiesUp[0].sid }, 'puts ' + o.obj.bodiesUp[0].name + ' down so they don\u2019t rise');
     const worth = o.bodies.find(b => {
       const body = s.bodies.find(x => x.sid === b.sid), weak = Math.min(...sc.hands.map(h => weaponScore(gear(h)))), room = SLOTS_FREE(sc);
-      return body && body.items.some(i => weaponScore(gear(i)) > weak + 0.3 || (room && ['medkit', 'bandage', 'molotov'].includes(i)) || (room && (gear(i) || {}).kind === 'key'));
+      return body && body.items.some(i => D().isKeycard(i) || weaponScore(gear(i)) > weak + 0.3 || (room && ['medkit', 'bandage', 'molotov'].includes(i)) || (room && (gear(i) || {}).kind === 'key'));
     });
     if (worth && o.lootOk) return A({ type: 'loot', sid: sc.id, body: worth.sid }, 'searches ' + worth.name + '\u2019s body for something useful');
     if (o.obj.pick.length && left >= 3) return A({ type: 'pick', sid: sc.id, door: o.obj.pick[0] }, 'picks the padlock');
@@ -597,6 +628,11 @@
       return A({ type: 'dive', cell: best == null ? null : best }, sc.name + (best == null ? ' stays put' : ' dives clear of the car'));
     }
     const it = p.items[0], gi = gear(it), ws = weaponScore(gi);
+    if (d.isKeycard(it)) {
+      const free = ['p0', 'p1', 'p2', 'h0', 'h1'].find(k => !d.slotGet(sc, k));
+      const slot = free || ['p0', 'p1', 'p2', 'h0', 'h1'].filter(k => !d.isKeycard(d.slotGet(sc, k))).sort((a, b) => keepScore(s, d.slotGet(sc, a)) - keepScore(s, d.slotGet(sc, b)))[0];
+      return A({ type: 'place', slot }, sc.name + ' pockets the keycard');
+    }
     if (ws > 0) {
       const hands = [0, 1].map(h => ({ h, v: keepScore(s, sc.hands[h]) })).sort((a, b) => a.v - b.v);
       if (hands[0].v < ws) {

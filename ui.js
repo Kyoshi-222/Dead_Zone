@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.28.5
+/* Dead Zone — UI v0.29.2
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -510,18 +510,19 @@
         const st = stuck.has(v.cell) && v.g.type !== 'fallen';
         e.classList.toggle('stuck', st); e.title = C.hollows[v.g.type].name + (st ? ' \u2014 stuck in the herd until it passes' : '');
         e.classList.toggle('onrail', !!v.rail); for (let k = 0; k < 6; k++) e.classList.toggle('tk' + k, !!v.rail && v.tk === k);
-        const sig = v.g.type + v.g.n + '/' + v.g.hp;
+        const hk = [].concat(...v.g.ids.map(id => { const h = S.hollows.find(y => y.id === id); return h ? (h.items || []).filter(D.isKeycard) : []; }));
+        const sig = v.g.type + v.g.n + '/' + v.g.hp + hk.join();
         if (e.dataset.sig !== sig) {
           e.dataset.sig = sig;
           const bar = v.g.max > 1 ? '<span class="hbar" title="' + v.g.hp + ' / ' + v.g.max + ' HP">' + Array.from({ length: v.g.max }, (_, i) => '<i' + (i < v.g.hp ? '' : ' class="x"') + '></i>').join('') + '</span>' : '';
-          e.innerHTML = '<svg viewBox="0 0 40 40"><use href="#hv-' + v.g.type + '"/></svg>' + (v.g.n > 1 ? '<b>\u00d7' + v.g.n + '</b>' : '') + bar + (v.g.name ? '<span class="nm">' + esc(v.g.name) + '</span>' : '');
+          e.innerHTML = '<svg viewBox="0 0 40 40"><use href="#hv-' + v.g.type + '"/></svg>' + (v.g.n > 1 ? '<b>\u00d7' + v.g.n + '</b>' : '') + bar + (v.g.name ? '<span class="nm">' + esc(v.g.name) + '</span>' : '') + CARRIED(hk, 'The Fallen ' + (v.g.name || '') + ' has');
           e.title = v.g.n + ' ' + C.hollows[v.g.type].name + (v.g.n > 1 ? 's' : '') + (v.g.max > 1 ? ' \u2014 ' + v.g.hp + '/' + v.g.max + ' HP' + (v.g.n > 1 ? ' each' : '') : '');
         }
       } else {
-        const x = v.x, sig = x.hp + '|' + x.color;
+        const x = v.x, xk = D.inventory(x).filter(D.isKeycard), sig = x.hp + '|' + x.color + xk.join();
         if (e.dataset.sig !== sig) {
           e.dataset.sig = sig;
-          e.innerHTML = DZ_ART.portrait(x) + '<span class="nm">' + esc(x.name) + '</span>' +
+          e.innerHTML = DZ_ART.portrait(x) + '<span class="nm">' + esc(x.name) + '</span>' + CARRIED(xk, x.name + ' carries') +
             (x.hp < C.heat.maxHp ? '<span class="hp">' + Array.from({ length: C.heat.maxHp }, (_, i) => '<i' + (i < x.hp ? '' : ' class="x"') + '></i>').join('') + '</span>' : '');
         }
         e.classList.toggle('sm', v.s < 0.35);
@@ -533,6 +534,17 @@
     });
     ui.hpos = nextH;
   }
+
+  // the keycard rides on whoever has it: a small blue card on the token
+  // Objective items someone carries (keycards) sit around their token's ring, one card per item, clockwise from the top right.
+  function CARRIED(ids, who) {
+    return ids.map((id, i) => {
+      const o = D.keyObj(S, id), b = o && o.locks != null && S.map.buildings[o.locks];
+      const a = (40 + i * 52) * Math.PI / 180, l = 50 + 50 * Math.sin(a), t = 50 - 50 * Math.cos(a);
+      return KEYBADGE(who + ' the keycard for the ' + (b ? b.name : 'padlocked building'), 'left:' + l.toFixed(1) + '%;top:' + t.toFixed(1) + '%');
+    }).join('');
+  }
+  function KEYBADGE(t, pos) { return '<span class="kc" style="' + (pos || '') + '" title="' + esc(t) + '"><svg viewBox="0 0 24 16"><rect x="1" y="1" width="22" height="14" rx="2.5" fill="#4f8cff" stroke="#0c1a33" stroke-width="1.6"/><rect x="3.5" y="4" width="7" height="5" rx="1" fill="#e9d27a"/><path d="M13 5h7M13 8h7M3.5 12h16" stroke="#dce8ff" stroke-width="1.4"/></svg></span>'; }
 
   /* A token walks from its old spot to its new one, zone by zone: a Sprint (2 zones) goes through the zone in between
      instead of cutting the corner. The token's left/top jump to the end and a transform carries it from the start. */
@@ -692,6 +704,16 @@
   const multiT = () => (S.trains || []).length > 1;
   const lineName = tk => { const t = S.map.tracks && S.map.tracks[tk || 0]; return (t && t.name) || 'line ' + ((tk || 0) + 1); };
   const cap = x => x.charAt(0).toUpperCase() + x.slice(1);
+  // Where a keycard is right now: still at its spot, in someone's pack, on a body, on a Fallen, or on the ground.
+  function keyWhere(k) {
+    const id = 'keycard:' + k.i, at = c => { const cl = S.map.cells[c]; return cl.t === 'room' ? S.map.buildings[cl.b].name : 'the street'; };
+    if (!k.taken) return { cell: k.cell, text: at(k.cell) };
+    const sc = S.scav.find(x => !x.dead && D.inventory(x).includes(id)); if (sc) return { cell: sc.cell, text: 'carried by ' + sc.name };
+    const b = (S.bodies || []).find(x => (x.items || []).includes(id)); if (b) return { cell: b.cell, text: 'on ' + b.name + '\u2019s body' };
+    const f = S.hollows.find(h => (h.items || []).includes(id)); if (f) return { cell: f.cell, text: 'on the Fallen ' + (f.name || '') };
+    const g = (S.items || []).find(x => x.item === id); if (g) return { cell: g.cell, text: 'on the ground' };
+    return { cell: k.cell, text: 'lost' };
+  }
   function renderObj() {
     const el = $('obj');
     const got = S.crates.filter(c => c.taken).length, need = S.cratesNeeded, done = got >= need;
@@ -706,8 +728,9 @@
     let n = need ? 2 : 1;
     keys.forEach(k => {
       const b = k.locks != null ? S.map.buildings[k.locks] : null;
-      h += '<li class="' + (k.done ? 'ok' : 'now') + '"><b>' + (n++) + '. Unlock the ' + esc(b ? b.name : 'door') + '</b><span class="cnt">' + (k.done ? '\u2713' : 'locked') + '</span><div class="crates"><button class="crt' + (k.done ? ' got' : '') + '" data-cell="' + k.cell + '" title="Show on the map">' + (k.done ? '\u2713 ' : '') + 'Keycard: ' + esc(where(k.cell)) + '</button></div>' +
-        '<small>' + (k.done ? 'Unlocked. Its doors open like any other now.' : 'Its doors are padlocked. Take the keycard (1 action) to unlock them.') + '</small></li>';
+      const kw = keyWhere(k);
+      h += '<li class="' + (k.done ? 'ok' : 'now') + '"><b>' + (n++) + '. Unlock the ' + esc(b ? b.name : 'door') + '</b><span class="cnt">' + (k.done ? '\u2713' : 'locked') + '</span><div class="crates"><button class="crt' + (k.done ? ' got' : '') + '" data-cell="' + (k.done ? k.cell : kw.cell) + '" title="Show on the map">' + (k.done ? '\u2713 Keycard used' : 'Keycard: ' + esc(kw.text)) + '</button></div>' +
+        '<small>' + (k.done ? 'Unlocked. Its doors open like any other now.' : k.taken ? 'Carry the keycard to one of its doors and use it there (1 action).' : 'Its doors are padlocked. Take the keycard (1 action), then carry it to one of its doors.') + '</small></li>';
     });
     if (S.bridgeGoal) {
       const br = (S.bridges || [])[0] || {}, t = (S.terminals || []).find(x => x.bridge != null), down = D.bridgeGoalDone(S), pw = (S.gens || []).some(g2 => g2.fuel > 0);
@@ -761,7 +784,7 @@
     const op = (S.op) || C.ops.find(o => o.id === S.opId) || C.ops[0];
     openModal('<h2>' + esc(S.opName) + '</h2><p>' + esc(S.brief || op.brief) + '</p>' +
       '<h3>To win</h3><ol>' + (S.cratesNeeded ? '<li><b>Grab ' + S.cratesNeeded + ' ' + crateWord(S.cratesNeeded) + '.</b> The Objective panel shows where each one is.</li>' : '') +
-      (S.objs || []).filter(o => o.type === 'key').map(k => '<li><b>Unlock the ' + esc(S.map.buildings[k.locks].name) + '.</b> Its doors are padlocked; the keycard is in the ' + esc(S.map.cells[k.cell].t === 'room' ? S.map.buildings[S.map.cells[k.cell].b].name : 'street') + '.</li>').join('') +
+      (S.objs || []).filter(o => o.type === 'key').map(k => '<li><b>Unlock the ' + esc(S.map.buildings[k.locks].name) + '.</b> Its doors are padlocked; the keycard is in the ' + esc(S.map.cells[k.cell].t === 'room' ? S.map.buildings[S.map.cells[k.cell].b].name : 'street') + '. Whoever takes it carries it: walk it to a door and use it (1 action). If they fall, the card stays on their body.' + (k.bonus ? '' : ' The EXIT stays shut until it\u2019s unlocked.') + '</li>').join('') +
       '<li><b>Escape through the EXIT</b> ' + exitWhere() + '. ' + (S.cratesNeeded ? 'Once the crates are taken, a' : 'A') + ' scavenger on the EXIT with no Hollow there can Escape for free. The op ends when nobody is left on the board, graded by how many got out.</li></ol>' +
       ((S.objs || []).some(o => o.bonus) ? '<h3>Bonus</h3><ul>' + S.objs.filter(o => o.bonus).map(o => '<li>' + (o.type === 'survivor' ? '<b>Rescue ' + esc(C.npcs[o.who].name) + '</b> (' + esc(C.npcs[o.who].role.toLowerCase()) + ') and get them out. Found survivors join the squad.' : '<b>Open the ' + esc(o.name) + '</b> for ' + esc(o.reward.map(g => C.gear[g].name).join(', ')) + '.') + '</li>').join('') + '</ul><p class="hint">Finish every bonus and your grade goes up one step.</p>' : '') +
       (S.loseOnAnyDeath ? '<h3>You lose if</h3><p>Anyone dies. This op allows no sacrifices.</p>' : '<h3>You lose if</h3><p>Nobody escapes. Losing some along the way is allowed, but costs you grade.</p>') +
@@ -830,7 +853,8 @@
     // everyone still in the fight: this player's first, then the rest greyed (still selectable, to check gear and stats)
     const alive = S.scav.filter(x => !x.dead && !x.escaped), mine = alive.filter(x => isMine(x)).concat(alive.filter(x => !isMine(x)));
     const picker = '<div class="pick">' + mine.map(x => {
-      const st = !isMine(x) ? esc(ownerName(x)) : x.done ? 'done' : (D.maxActions(x) - x.used) + ' act';
+      let st = !isMine(x) ? esc(ownerName(x)) : x.done ? 'done' : (D.maxActions(x) - x.used) + ' act';
+      if (NR && isMine(x) && mySeatIds().length > 1) st = esc(ownerName(x)) + ' \u00b7 ' + st;   // shared device: whose turn to hold it
       return '<button data-sid="' + x.id + '" class="' + (x.id === ui.sel ? 'sel' : '') + ' ' + scState(x) + '" style="--pc:' + colorOf(x) + '" title="Select ' + esc(x.name) + '"><i>' + DZ_ART.portrait(x) + '</i>' + esc(x.name) + ' <small>' + st + '</small></button>';
     }).join('') + '</div>';
     if (!sc) { el.innerHTML = '<div class="ahead">' + picker + '</div>'; return; }
@@ -859,7 +883,7 @@
         const ob = o.objective, nm = ob.type === 'survivor' ? (C.npcs[ob.who] || {}).name : ob.name;
         b += '<button data-a="objective" class="wide primary">' + (ob.type === 'key' ? 'Take the ' + esc(nm) : ob.type === 'stash' ? 'Open the ' + esc(nm) + ' (' + esc(ob.reward.map(g => C.gear[g].name).join(', ')) + ')' : 'Rescue ' + esc(nm)) + '</button>';
       }
-      o.locked.forEach(x => { b += '<button class="wide" disabled>Locked: ' + esc(x.building) + ' \u2014 the keycard is in the ' + esc((x.key && S.map.cells[x.key.cell].t === 'room') ? S.map.buildings[S.map.cells[x.key.cell].b].name : 'street') + '</button>'; });
+      o.locked.forEach(x => { b += '<button class="wide" disabled>Locked: ' + esc(x.building) + ' \u2014 keycard: ' + esc(x.key ? keyWhere(x.key).text : 'none') + '</button>'; });
       if (o.escape) b += '<button data-a="escape" class="wide primary">Escape through the EXIT (free, ends turn)</button>';
       else if (o.escapeWhy) b += '<button class="wide" disabled>Escape \u2014 ' + esc(o.escapeWhy.toLowerCase()) + '</button>';
       o.bodies.forEach(x => { b += '<button data-a="loot" data-to="' + x.sid + '" class="wide"' + (o.lootOk ? '' : ' disabled title="' + esc(o.lootWhy) + '"') + '>Search ' + esc(x.name) + '\u2019s body (' + x.n + ' item' + (x.n > 1 ? 's' : '') + ')' + (o.lootOk ? '' : ' \u2014 ' + esc(o.lootWhy.toLowerCase())) + '</button>'; });
@@ -1321,7 +1345,7 @@
       '<li><b>Spawn points</b> are set by the op\u2019s designer and fire once. In a corridor: the first time a door into it opens. In a room: when its building is opened, instead of that room\u2019s random draw (even in a building that would be quiet). Out in the open: the Hollow are on the board from the start. Each one is a surge card or an exact set of Hollow, and never empty. An <b>ambush</b> spawn point\u2019s Hollow act straight away (a Sprinter can reach you and attack). Corridors with no spawn points stay quiet.</li>' +
       '<li><b>Barricades</b> block a zone completely. The only way to clear one is fire: throw a Molotov at it. The Hollow can batter one down if it\u2019s in their way (4 hits; Brutes hit twice as hard). A barricade on the track stops any train coming in until it\u2019s burned.</li>' +
       '<li><b>Trains</b>: a track splits the map. When a train pulls in (with Hollow aboard) its doors open on both sides for two rounds: walk through it to cross. It won\u2019t leave while a scavenger is aboard; Hollow still aboard leave with it. After it goes, every round ends with a die roll to see if another comes.</li>' +
-      '<li><b>Objectives</b>: crates, keycards, stashes and survivors each take 1 action in their zone. A keycard unlocks a padlocked building. A stash hands out its gear. A rescued survivor joins the squad (controlled by whoever found them) from the next round. Bonus objectives are optional: finish them all for one grade step.</li>' +
+      '<li><b>Objectives</b>: crates, keycards, stashes and survivors each take 1 action in their zone. A keycard goes in your pack: carry it to a door of its padlocked building and use it there (1 action). If the carrier falls, the card stays on their body (a blue card shows who or where has it). Unlocking is part of the op: the EXIT stays shut until it\u2019s done. A stash hands out its gear. A rescued survivor joins the squad (controlled by whoever found them) from the next round. Bonus objectives are optional: finish them all for one grade step.</li>' +
       '<li><b>Scavenge</b> once per turn inside a building with no Hollow in the zone. Each room can only be searched once, and what you find depends on the building: the tag on its roof says what it holds (police: guns, hospitals and pharmacies: meds, garages and warehouses: tools, bars: Molotovs, diners and groceries: alarm clocks). If an ambush jumps you before you find anything, you can search that room again.</li>' +
       '<li><b>Alarm Clock</b>: throw it 1\u20133 zones from a hand. It rings (3 Racket) until the round ends, pulling Hollow that can\u2019t see a scavenger.</li>' +
       '<li><b>Reorganize/Give</b>: swapping slots or handing gear to someone in your zone costs 1 action, then further swaps are free until you do something else.</li>' +
@@ -1498,16 +1522,22 @@
   const ST = () => (DZ_NET.kind === 'local' ? sessionStorage : localStorage);
   const myName = () => { try { return ST().getItem('deadzone.name') || ''; } catch (e) { return ''; } };
   const RP = (p) => 'rooms/' + NR.rid + (p ? '/' + p : '');
-  const netRole = () => (NR && NR.members && NR.members[NR.uid] ? NR.members[NR.uid].role : 'spectator');
+  // A device can carry several seats (players passing it around). Seat ids are the device's id, or the device id + "_N".
+  const isMySeat = id => !!(NR && id && (id === NR.uid || String(id).startsWith(NR.uid + '_')));
+  const mySeatIds = () => (NR ? Object.keys(NR.members || {}).filter(isMySeat) : []);
+  const isDevice = id => !String(id).includes('_');
+  const netRole = () => (NR && mySeatIds().some(id => NR.members[id].role === 'player') ? 'player' : 'spectator');
+  function seatsStored() { try { return JSON.parse(ST().getItem('deadzone.seats') || '[]') || []; } catch (e) { return []; } }
+  function seatsSave(a) { try { ST().setItem('deadzone.seats', JSON.stringify(a)); } catch (e) {} }
   const netIsAdmin = () => !!(NR && NR.meta && NR.meta.admin === NR.uid);
   const claimOf = x => (NR && NR.claims && NR.claims[x.id]) || 'bot';
   const netHasBots = () => !!(S && NR && S.scav.some(x => !x.dead && !x.escaped && claimOf(x) === 'bot'));
   function memberColor(uid) { const m = NR && NR.members && NR.members[uid]; return m ? PCOL[(m.c || 0) % PCOL.length] : '#9aa3ad'; }
   function myColor() { return NR ? memberColor(NR.uid) : PCOL[0]; }
-  function isMine(x) { return NR ? netRole() === 'player' && claimOf(x) === NR.uid : x.owner === D.currentPlayer(S); }
+  function isMine(x) { if (!NR) return x.owner === D.currentPlayer(S); const c = claimOf(x); return isMySeat(c) && NR.members[c] && NR.members[c].role === 'player'; }
   function canCtl(sc) { return !!sc && D.canControl(S, sc) && (!NR || (isMine(sc) && !(NR.meta && NR.meta.paused))); }
   function colorOf(x) { if (!NR) return PCOL[x.owner] || '#e8b13a'; const c = claimOf(x); return c === 'bot' ? '#9aa3ad' : memberColor(c); }
-  function ownerName(x) { if (!NR) return S.players[x.owner].name; const c = claimOf(x); if (c === 'bot') return 'Bot'; if (c === NR.uid) return 'You'; const m = NR.members && NR.members[c]; return m ? m.name : 'Someone'; }
+  function ownerName(x) { if (!NR) return S.players[x.owner].name; const c = claimOf(x); if (c === 'bot') return 'Bot'; const m = NR.members && NR.members[c]; if (isMySeat(c) && mySeatIds().length < 2) return 'You'; return m ? m.name : 'Someone'; }
   function netTurnText() {
     const live = S.scav.filter(x => !x.dead && !x.escaped);
     if (NR.meta && NR.meta.paused) return ['Paused', 'The admin paused the game.'];
@@ -1562,12 +1592,12 @@
     stopLobby();
     const local = DZ_NET.kind === 'local';
     openModal('<h2>Lobby</h2>' + (local ? '<p class="warn">Local test mode: rooms are shared only between tabs of this browser. <a href="#" data-m="help">Set up real multi device</a></p>' : '') +
-      '<p>Playing as <b>' + esc(myName()) + '</b> \u00b7 <a href="#" data-m="rename">change</a></p>' +
+      '<p>Playing as <b>' + esc([myName()].concat(seatsStored().map(s => s.name)).join(', ')) + '</b> \u00b7 <a href="#" data-m="rename">change name</a> \u00b7 <a href="#" data-m="seats">' + (seatsStored().length ? 'players on this device' : 'more players on this device?') + '</a></p>' +
       '<h3>Rooms</h3><div id="lobbyList" class="rooms"><p class="hint">Looking for rooms\u2026</p></div>' +
       '<h3>New room</h3><div class="newroom"><input id="rmName" maxlength="28" placeholder="Room name" aria-label="Room name" value="' + esc(myName() ? myName() + '\u2019s room' : 'Dead Zone') + '">' +
       '<input id="rmPw" maxlength="28" placeholder="Password (optional)" aria-label="Password (optional)"><button class="primary" data-m="create">Create room</button></div>' +
       '<div class="btns"><button data-m="back">Back</button></div>',
-      { create: createRoom, back: () => { stopLobby(); showTitle(); }, help: showNetHelp, rename: () => askName(showLobby),
+      { create: createRoom, back: () => { stopLobby(); showTitle(); }, help: showNetHelp, rename: () => askName(showLobby), seats: () => { stopLobby(); showSeats(); },
         join: v => joinRoom(v, 'player'), watch: v => joinRoom(v, 'spectator') });
     ui.lobbyOff = N().on('lobby', L => {
       sweepRooms(L);
@@ -1603,7 +1633,8 @@
     const rid = DZ_NET.newId(), uid = DZ_NET.uid;
     const room = {
       meta: { name, admin: uid, adminName: myName(), pw: pw ? DZ_NET.hashPw(pw, rid) : '', created: NOW(), seen: NOW(), act: NOW(), status: 'setup' },
-      members: { [uid]: { name: myName(), role: 'player', c: 0, online: true, t: NOW() } },
+      members: Object.assign({ [uid]: { name: myName(), role: 'player', c: 0, online: true, t: NOW() } },
+        Object.fromEntries(seatsStored().map((s, i) => [uid + '_' + s.k, { name: s.name, role: 'player', c: i + 1, online: true, t: NOW() + i + 1, dev: uid }]))),
       setup: { op: (ui.cfg && ui.cfg.op) || C.ops[0].id, difficulty: 'standard', kit: true, picks: { rosa: true, dex: true, marlowe: true, tomas: true } }
     };
     stopLobby();
@@ -1626,6 +1657,13 @@
       const used = new Set(Object.entries(members || {}).filter(([u]) => u !== uid).map(([, m]) => m.c));
       let c = mem && mem.c != null ? mem.c : 0; if (!mem) while (used.has(c) && c < 24) c++;
       await N().set('rooms/' + rid + '/members/' + uid, { name: myName(), role: r, c, online: true, t: mem ? mem.t : NOW() });
+      used.add(c);
+      for (const s of seatsStored()) {
+        const id = uid + '_' + s.k, old = (members || {})[id];
+        let sc = old && old.c != null ? old.c : 0; if (!old) while (used.has(sc) && sc < 24) sc++;
+        used.add(sc);
+        await N().set('rooms/' + rid + '/members/' + id, { name: s.name, role: old ? old.role : r, c: sc, online: true, t: old ? old.t : NOW() + s.k, dev: uid });
+      }
       if (!mem && meta.status === 'playing' && role === 'player') toast('The game is already going: you\u2019re spectating. The admin can bring you in.');
       enterRoom(rid);
     };
@@ -1646,7 +1684,10 @@
     try { ST().setItem('deadzone.room', JSON.stringify({ rid, name: '' })); } catch (e) {}
     history.replaceState(null, '', location.pathname + location.search + '#room=' + rid);
     const db = N();
-    NR.offs.push(db.onConnected(on => { if (on && NR) { db.update(RP('members/' + NR.uid), { online: true }); db.onDisconnect(RP('members/' + NR.uid + '/online'), false); } }));
+    NR.offs.push(db.onConnected(on => {
+      if (!on || !NR) return;
+      [NR.uid].concat(seatsStored().map(s => NR.uid + '_' + s.k)).forEach(id => { db.update(RP('members/' + id), { online: true }).catch(() => {}); db.onDisconnect(RP('members/' + id + '/online'), false); });
+    }));
     NR.offs.push(db.on(RP('meta'), m => {
       if (!NR) return;
       if (!m) { toast('The room was closed.'); return leaveRoom(true); }
@@ -1700,10 +1741,13 @@
     history.replaceState(null, '', location.pathname + location.search);
     if (!quiet) {
       try {
-        N().cancelDisconnect('rooms/' + r.rid + '/members/' + r.uid + '/online');
-        // between games you leave for good; mid-game your seat (and scavengers) wait for you
-        if (r.meta && r.meta.status !== 'playing') await N().remove('rooms/' + r.rid + '/members/' + r.uid);
-        else await N().update('rooms/' + r.rid + '/members/' + r.uid, { online: false });
+        const ids = Object.keys(r.members || {}).filter(id => id === r.uid || id.startsWith(r.uid + '_'));
+        for (const id of ids) {
+          N().cancelDisconnect('rooms/' + r.rid + '/members/' + id + '/online');
+          // between games you leave for good; mid-game your seats (and scavengers) wait for you
+          if (r.meta && r.meta.status !== 'playing') await N().remove('rooms/' + r.rid + '/members/' + id);
+          else await N().update('rooms/' + r.rid + '/members/' + id, { online: false });
+        }
       } catch (e) {}
     }
     S = previewGame(resolveOp(ui.cfg.op)); ui.preview = true; undo = [];
@@ -1725,7 +1769,7 @@
       NR.adminT = setTimeout(() => {
         if (!NR) return;
         const a = NR.members[NR.meta.admin]; if (a && a.online) return;
-        const first = Object.entries(NR.members).filter(([, m]) => m.online).sort((x, y) => (x[1].t || 0) - (y[1].t || 0))[0];
+        const first = Object.entries(NR.members).filter(([u, m]) => m.online && isDevice(u)).sort((x, y) => (x[1].t || 0) - (y[1].t || 0))[0];
         if (first && first[0] === NR.uid) { N().set(RP('meta/admin'), NR.uid).then(() => N().update(RP('meta'), { adminName: myName() })).catch(() => {}); toast('The admin left, so you are the admin now.'); }
       }, 45e3);
     }
@@ -1759,7 +1803,8 @@
     const link = location.href.split('#')[0] + '#room=' + NR.rid;
     let h = '<h2>' + esc(NR.meta.name) + '</h2><p class="hint">Room link: <code>' + esc(link) + '</code> \u00b7 <a href="#" data-m="qr">QR code</a>' + (DZ_NET.kind === 'local' ? ' \u00b7 local test mode' : '') + '</p>' +
       '<h3>People</h3><div class="mems">' + Object.entries(NR.members).sort((a, b) => (a[1].t || 0) - (b[1].t || 0)).map(memRow).join('') + '</div>' +
-      '<div class="players" style="margin-top:6px">' + (role === 'player' ? '<button data-m="role" data-v="spectator">Switch to spectator</button>' : '<button data-m="role" data-v="player">Join as a player</button>') + '</div>';
+      '<div class="players" style="margin-top:6px">' + (role === 'player' ? '<button data-m="role" data-v="spectator">Switch to spectator</button>' : '<button data-m="role" data-v="player">Join as a player</button>') +
+      '<button data-m="seats">Players on this device (' + mySeatIds().length + ')\u2026</button></div>';
     h += '<h3>Op</h3>' + (adm ? '<div class="players">' + ops.map(o => '<button data-m="op" data-v="' + esc(o.id) + '" class="' + (o.id === op.id ? 'on' : '') + '">' + esc(o.name) + '</button>').join('') + '</div>' : '<p><b>' + esc(op.name) + '</b></p>') + '<p>' + esc(op.brief) + '</p>';
     h += '<h3>Difficulty</h3>' + (adm ? '<div class="players">' + Object.keys(C.surgeDecks).map(k => '<button data-m="diff" data-v="' + k + '" class="' + ((st.difficulty || 'standard') === k ? 'on' : '') + '">' + esc(C.surgeDecks[k].name) + '</button>').join('') + '</div>' : '<p>' + esc(C.surgeDecks[st.difficulty || 'standard'].name) + '</p>') +
       (adm ? '<div class="players" style="margin-top:6px"><button data-m="kit" data-v="1" class="' + (st.kit !== false ? 'on' : '') + '">Signature + dealt kit</button><button data-m="kit" data-v="0" class="' + (st.kit === false ? 'on' : '') + '">Signature only</button></div>' : '');
@@ -1775,8 +1820,9 @@
           '<button data-m="assign" data-v="' + r.id + '|bot" class="' + (!cl || cl === 'bot' ? 'on' : '') + '">Bot</button></span>';
       } else {
         h += '<span class="assign">' + (who ? esc(who.name) : 'Bot') + '</span>';
-        if (role === 'player' && (!cl || cl === 'bot')) h += '<button data-m="claim" data-v="' + r.id + '">Claim</button>';
-        else if (cl === NR.uid) h += '<button data-m="release" data-v="' + r.id + '">Release</button>';
+        const seatsP = mySeatIds().filter(id => NR.members[id].role === 'player');
+        if (seatsP.length && (!cl || cl === 'bot')) h += seatsP.map(id => '<button data-m="claim" data-v="' + r.id + '|' + id + '" style="--pc:' + memberColor(id) + '">' + (seatsP.length > 1 ? 'Claim for ' + esc(NR.members[id].name) : 'Claim') + '</button>').join('');
+        else if (isMySeat(cl)) h += '<button data-m="release" data-v="' + r.id + '">Release</button>';
       }
       h += '</div>';
     });
@@ -1785,13 +1831,14 @@
     const keep = focusKey();
     ui.roomSetupOpen = true;
     const H = {
-      role: v => N().update(RP('members/' + NR.uid), { role: v }).then(() => { if (v === 'spectator') Object.keys(NR.claims).forEach(k => { if (NR.claims[k] === NR.uid) N().set(RP('claims/' + k), 'bot'); }); }),
+      role: v => Promise.all(mySeatIds().map(id => N().update(RP('members/' + id), { role: v }))).then(() => { if (v === 'spectator') Object.keys(NR.claims).forEach(k => { if (isMySeat(NR.claims[k])) N().set(RP('claims/' + k), 'bot'); }); }),
+      seats: () => { ui.roomSetupOpen = false; showSeats(); },
       op: v => { const o = resolveOp(v); N().update(RP('setup'), { op: v, opData: null, opJ: C.ops.includes(o) ? null : JSON.stringify(o) }); },
       diff: v => N().update(RP('setup'), { difficulty: v }),
       kit: v => N().update(RP('setup'), { kit: v === '1' }),
       pick: v => N().set(RP('setup/picks/' + v), picks[v] ? null : true),
       assign: v => { const [sid, u] = v.split('|'); N().set(RP('claims/' + sid), u); },
-      claim: v => N().set(RP('claims/' + v), NR.uid),
+      claim: v => { const [sid, id] = v.split('|'); N().set(RP('claims/' + sid), id || NR.uid); },
       release: v => N().remove(RP('claims/' + v)),
       start: () => netStart(),
       rules: () => { ui.roomSetupOpen = false; showRules(); },
@@ -1947,7 +1994,7 @@
   function botDriver() {
     const M = NR.members || {}, awake = u => M[u] && M[u].online && M[u].vis !== false;
     if (NR.meta && awake(NR.meta.admin)) return NR.meta.admin;
-    const e = Object.entries(M).filter(([u]) => awake(u)).sort((a, b) => (a[1].t || 0) - (b[1].t || 0))[0];
+    const e = Object.entries(M).filter(([u]) => awake(u) && isDevice(u)).sort((a, b) => (a[1].t || 0) - (b[1].t || 0))[0];
     return e ? e[0] : NR.meta && NR.meta.admin;
   }
   const isDriver = () => !!(NR && NR.meta && botDriver() === NR.uid && !document.hidden);
@@ -1984,6 +2031,41 @@
       { again: () => netStart(), setup: () => N().update(RP(''), { 'meta/status': 'setup', game: null, logs: null }), close: closeModal });
   }
 
+  /* --- players on this device (pass and play inside a room) --- */
+  function showSeats() {
+    const seats = seatsStored(), inRoom = !!(NR && NR.meta);
+    openModal('<h2>Players on this device</h2><p>Sharing this screen? Add everyone who plays on it. Each gets their own name and colour and can be given scavengers; this device can act for all of them, so pass it to whoever\u2019s scavenger is up.</p>' +
+      '<div class="mlist"><div class="mrow"><span class="mem" style="--pc:' + (inRoom ? memberColor(NR.uid) : PCOL[0]) + '">' + esc(myName()) + '<small>this device</small></span></div>' +
+      seats.map(s => '<div class="mrow"><span class="mem" style="--pc:' + (inRoom && NR.members[NR.uid + '_' + s.k] ? memberColor(NR.uid + '_' + s.k) : '#9aa3ad') + '">' + esc(s.name) + '<small>on this device</small></span><button data-m="del" data-v="' + s.k + '">Remove</button></div>').join('') + '</div>' +
+      (seats.length < 5 ? '<div class="newroom" style="margin-top:10px"><input id="seatIn" maxlength="20" placeholder="Another player\u2019s name" aria-label="Another player\u2019s name"><button class="primary" data-m="add">Add player</button></div>' : '') +
+      '<div class="btns"><button data-m="done">Done</button></div>', {
+      add: async () => {
+        const v = ($('seatIn').value || '').trim().slice(0, 20); if (!v) return toast('Type a name.');
+        const k = seats.reduce((m, s) => Math.max(m, s.k), 0) + 1; seats.push({ k, name: v }); seatsSave(seats);
+        if (inRoom) {
+          const used = new Set(Object.values(NR.members).map(m => m.c)); let c = 0; while (used.has(c) && c < 24) c++;
+          const id = NR.uid + '_' + k;
+          await N().set(RP('members/' + id), { name: v, role: NR.meta.status === 'playing' ? 'spectator' : (netRole() === 'player' ? 'player' : 'spectator'), c, online: true, t: NOW(), dev: NR.uid });
+          N().onDisconnect(RP('members/' + id + '/online'), false);
+          if (NR.meta.status === 'playing') toast(v + ' joins as a spectator; the admin can bring them in.');
+        }
+        showSeats();
+      },
+      del: async k => {
+        const s = seats.find(x => String(x.k) === String(k)); if (!s) return;
+        seatsSave(seats.filter(x => x !== s));
+        if (inRoom) {
+          const id = NR.uid + '_' + s.k;
+          Object.keys(NR.claims).forEach(c => { if (NR.claims[c] === id) N().set(RP('claims/' + c), 'bot'); });
+          N().cancelDisconnect(RP('members/' + id + '/online')); await N().remove(RP('members/' + id));
+        }
+        showSeats();
+      },
+      done: () => { closeModal(); if (inRoom) netChanged(); else showLobby(); }
+    });
+    const i = $('seatIn'); if (i) i.addEventListener('keydown', e => { if (e.key === 'Enter') ui.handlers.add(); });
+  }
+
   /* --- room menu (top bar) --- */
   function toggleRoomMenu() {
     const m = $('roomMenu');
@@ -1993,6 +2075,7 @@
     if (adm && playing) items.push(['pause', NR.meta.paused ? 'Resume the game' : 'Pause the game'], ['restart', 'Restart this op'], ['setup', 'New setup']);
     items.push(['members', adm ? 'Players & roles\u2026' : 'Who\u2019s here\u2026']);
     if (!playing) items.push(['roomsetup', 'Room setup']);
+    items.push(['seats', 'Players on this device\u2026']);
     if (role === 'player') items.push(['spect', 'Switch to spectator']);
     else if (!playing) items.push(['play', 'Join as a player']);
     items.push(['tv', 'TV layout' + (tv ? ' (on)' : '') + '\u2026'], ['link', 'Room link & QR code'], ['resync', 'Resync the board']);
@@ -2010,8 +2093,9 @@
     else if (k === 'setup') confirmBox('Back to setup?', 'This ends the current game for everyone.', () => db.update(RP(''), { 'meta/status': 'setup', game: null, logs: null }));
     else if (k === 'members') showMembers();
     else if (k === 'roomsetup') showRoomSetup();
-    else if (k === 'spect') db.update(RP('members/' + NR.uid), { role: 'spectator' });
-    else if (k === 'play') db.update(RP('members/' + NR.uid), { role: 'player' });
+    else if (k === 'spect') { mySeatIds().forEach(id => db.update(RP('members/' + id), { role: 'spectator' })); Object.keys(NR.claims).forEach(c => { if (isMySeat(NR.claims[c])) db.set(RP('claims/' + c), 'bot'); }); }
+    else if (k === 'play') mySeatIds().forEach(id => db.update(RP('members/' + id), { role: 'player' }));
+    else if (k === 'seats') showSeats();
     else if (k === 'tv') showTvSettings();
     else if (k === 'link') showRoomLink();
     else if (k === 'resync') { if (NR.game) startNetGame(NR.game); }
@@ -2047,10 +2131,11 @@
     ui.roomModal = 'members';
     const adm = netIsAdmin(), M = NR.members, playing = NR.meta.status === 'playing';
     const rows = Object.entries(M).sort((a, b) => (a[1].t || 0) - (b[1].t || 0)).map(([u, m]) => {
-      let r = '<div class="mrow" style="--pc:' + memberColor(u) + '"><span class="mem' + (m.online ? '' : ' off') + '">' + esc(m.name) + (u === NR.meta.admin ? ' \u2605' : '') + (u === NR.uid ? ' (you)' : '') + '<small>' + (m.role === 'player' ? 'player' : 'spectator') + (m.online ? '' : ' \u00b7 away') + '</small></span>';
+      const host = !isDevice(u) && M[u.split('_')[0]];
+      let r = '<div class="mrow" style="--pc:' + memberColor(u) + '"><span class="mem' + (m.online ? '' : ' off') + '">' + esc(m.name) + (u === NR.meta.admin ? ' \u2605' : '') + (isMySeat(u) ? ' (this device)' : '') + '<small>' + (m.role === 'player' ? 'player' : 'spectator') + (host ? ' \u00b7 on ' + esc(host.name) + '\u2019s device' : '') + (m.online ? '' : ' \u00b7 away') + '</small></span>';
       if (adm) {
         r += '<button data-m="mrole" data-v="' + u + '">' + (m.role === 'player' ? 'Make spectator' : 'Make player') + '</button>';
-        if (u !== NR.uid) r += '<button data-m="madmin" data-v="' + u + '">Make admin</button><button data-m="kick" data-v="' + u + '">Remove</button>';
+        if (u !== NR.uid) r += (isDevice(u) ? '<button data-m="madmin" data-v="' + u + '">Make admin</button>' : '') + '<button data-m="kick" data-v="' + u + '">Remove</button>';
       }
       return r + '</div>';
     }).join('');
@@ -2068,7 +2153,13 @@
     openModal('<h2>' + (adm ? 'Players & roles' : 'Who\u2019s here') + '</h2><div class="mlist">' + rows + '</div>' + sq + '<div class="btns"><button class="primary" data-m="no">Done</button></div>', {
       mrole: u => { const m = M[u]; const to = m.role === 'player' ? 'spectator' : 'player'; N().update(RP('members/' + u), { role: to }); if (to === 'spectator') Object.keys(NR.claims).forEach(k => { if (NR.claims[k] === u) N().set(RP('claims/' + k), 'bot'); }); },
       madmin: u => confirmBox('Make ' + M[u].name + ' the admin?', 'They get this menu; you become a regular member.', () => N().update(RP('meta'), { admin: u, adminName: M[u].name })),
-      kick: u => confirmBox('Remove ' + M[u].name + '?', 'Their scavengers go to bots. They can\u2019t rejoin this room.', () => { const up = { ['banned/' + u]: true, ['members/' + u]: null }; Object.keys(NR.claims).forEach(k => { if (NR.claims[k] === u) up['claims/' + k] = 'bot'; }); N().update(RP(''), up); }),
+      kick: u => confirmBox('Remove ' + M[u].name + '?', isDevice(u) ? 'Their device and everyone playing on it leave; their scavengers go to bots. They can\u2019t rejoin this room.' : 'Their scavengers go to bots.', () => {
+        const gone = isDevice(u) ? Object.keys(M).filter(id => id === u || id.startsWith(u + '_')) : [u];
+        const up = isDevice(u) ? { ['banned/' + u]: true } : {};
+        gone.forEach(id => { up['members/' + id] = null; });
+        Object.keys(NR.claims).forEach(k => { if (gone.includes(NR.claims[k])) up['claims/' + k] = 'bot'; });
+        N().update(RP(''), up);
+      }),
       give: v => { const [sid, u] = v.split('|'); N().set(RP('claims/' + sid), u); },
       no: () => { closeModal(); netChanged(); }
     }, 'wide');

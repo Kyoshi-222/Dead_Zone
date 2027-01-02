@@ -1,4 +1,4 @@
-/* Dead Zone — multi-device link v0.28.5
+/* Dead Zone — multi-device link v0.29.2
    A tiny live database that every device in a room reads and writes.
    Two back ends behind the same calls:
      - Firebase Realtime Database, when firebase-config.js holds your project's config (real devices, anywhere)

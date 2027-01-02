@@ -1,4 +1,4 @@
-/* Dead Zone — rules engine v0.28.5
+/* Dead Zone — rules engine v0.29.2
    Pure game logic: no DOM. Game state is plain JSON; every change goes through
    DZ.apply(state, action) or DZ.hollowStep(state). Dice come from a seeded RNG stored
    in the state, so a saved state replays identically (undo can't be used to re-roll),
@@ -546,7 +546,7 @@
   const cratesDone = s => s.crates.filter(c => c.taken).length >= s.cratesNeeded;
   // A bridge objective: the EXIT stays shut until the bridge has come down once (raising it again later is fine).
   const bridgeGoalDone = s => !s.bridgeGoal || (s.bridges || []).every(b => b.wasLowered);
-  const exitOpen = s => cratesDone(s) && bridgeGoalDone(s);
+  const exitOpen = s => cratesDone(s) && bridgeGoalDone(s) && keysDone(s);
   const hollowsIn = (s, cell) => s.hollows.filter(h => h.cell === cell);
   const getScav = (s, id) => s.scav.find(x => x.id === id);
   const perkCount = (sc, p) => sc.perks.filter(x => x === p).length;
@@ -561,7 +561,14 @@
   const slotGet = (sc, k) => (k[0] === 'h' ? sc.hands : sc.pack)[+k[1]];
   const slotSet = (sc, k, v) => { (k[0] === 'h' ? sc.hands : sc.pack)[+k[1]] = v; };
   const inventory = sc => sc.hands.concat(sc.pack);
-  const gear = id => K().gear[id];
+  const gear = id => K().gear[id] || (isKeycard(id) ? K().gear.keycard : undefined);
+  // A keycard in someone's pack is the item 'keycard:<objective index>'; it opens the building that objective locks.
+  const isKeycard = id => typeof id === 'string' && id.startsWith('keycard:');
+  const keyObj = (s, id) => isKeycard(id) ? (s.objs || [])[+id.split(':')[1]] : null;
+  // the building behind a padlocked door, and whether this scavenger carries its keycard
+  function lockedBuildingOf(s, k) { const c = k.split('-').map(Number).find(c => s.map.cells[c].t === 'room' && s.map.buildings[s.map.cells[c].b].locked != null); return c == null ? null : s.map.cells[c].b; }
+  function carriesKeyFor(s, sc, k) { const b = lockedBuildingOf(s, k); if (b == null) return null; const i = s.map.buildings[b].locked; return inventory(sc).find(id => id === 'keycard:' + i) || null; }
+  const keysDone = s => (s.objs || []).filter(o => o.type === 'key' && !o.bonus).every(o => o.done || (o.locks != null && s.map.buildings[o.locks] && s.map.buildings[o.locks].locked == null));
 
   function log(s, msg, kind) {
     s.log.push({ r: s.round, m: msg, k: kind || '' });
@@ -575,7 +582,7 @@
     return k.split('-').map(Number).some(c => { const cell = s.map.cells[c]; return cell.t === 'room' && s.map.buildings[cell.b].locked != null; });
   }
   const charDef = id => K().roster.find(x => x.id === id) || (K().npcs || {})[id];
-  const objAt = (s, cell) => (s.objs || []).find(o => !o.done && o.cell === cell);
+  const objAt = (s, cell) => (s.objs || []).find(o => !o.done && !o.taken && o.cell === cell);
   function bonusObjs(s) { return (s.objs || []).filter(o => o.bonus); }
   function bonusDone(s, o) {
     if (o.type === 'survivor') { const x = o.sid && getScav(s, o.sid); return !!(x && x.escaped); }
@@ -1134,11 +1141,12 @@
   }
 
   function doorTargets(s, sc) {
-    if (!doorTool(sc) || actionsLeft(sc) < 1) return [];
-    return neighbors(s, sc.cell).map(n => ek(sc.cell, n)).filter(k => s.map.doors[k] && !s.map.doors[k].open && !doorLocked(s, k));
+    if (actionsLeft(sc) < 1) return [];
+    const tool = !!doorTool(sc);
+    return neighbors(s, sc.cell).map(n => ek(sc.cell, n)).filter(k => s.map.doors[k] && !s.map.doors[k].open && (doorLocked(s, k) ? !!carriesKeyFor(s, sc, k) : tool));
   }
   function lockedDoorsNear(s, sc) {
-    return neighbors(s, sc.cell).map(n => ek(sc.cell, n)).filter(k => s.map.doors[k] && !s.map.doors[k].open && doorLocked(s, k));
+    return neighbors(s, sc.cell).map(n => ek(sc.cell, n)).filter(k => s.map.doors[k] && !s.map.doors[k].open && doorLocked(s, k) && !carriesKeyFor(s, sc, k));
   }
 
   function rangedTargets(s, sc, hand) {
@@ -2012,7 +2020,18 @@
       }
       case 'door': {
         const d = s.map.doors[a.door];
-        if (d && !d.open && doorLocked(s, a.door)) return 'That door is locked. Find the keycard.';
+        if (d && !d.open && doorLocked(s, a.door)) {
+          // the keycard opens it: the building unlocks for good and the card is used up
+          const kid = carriesKeyFor(s, sc, a.door);
+          if (!kid || !doorTargets(s, sc).includes(a.door)) return 'That door is locked. Bring its keycard.';
+          const b = s.map.buildings[lockedBuildingOf(s, a.door)], o = keyObj(s, kid);
+          spend(s, sc, { n: 1 });
+          b.locked = null; if (o) o.done = true;
+          const slot = SLOTS.find(k2 => slotGet(sc, k2) === kid); if (slot) slotSet(sc, slot, null);
+          log(s, sc.name + ' swipes the keycard: the ' + b.name + ' is unlocked.', 'loot');
+          openDoorFx(s, a.door);
+          return null;
+        }
         if (!d || d.open || !doorTargets(s, sc).includes(a.door)) return 'Can\u2019t open that door.';
         const tool = doorTool(sc);
         spend(s, sc, { n: 1 });
@@ -2112,15 +2131,20 @@
         const o = objAt(s, sc.cell);
         if (!o || left < 1) return 'Nothing to take here.';
         spend(s, sc, { n: 1 });
-        o.done = true;
         if (o.type === 'key') {
+          // the keycard goes in a pack: carry it to one of the building's doors to unlock it
           const b = o.locks != null && s.map.buildings[o.locks];
-          if (b) { b.locked = null; log(s, sc.name + ' takes the ' + o.name + '. The ' + b.name + ' is unlocked.', 'loot'); }
-          else log(s, sc.name + ' takes the ' + o.name + '.', 'loot');
+          if (b) {
+            o.taken = true;
+            log(s, sc.name + ' takes the ' + o.name + '. Carry it to a door of the ' + b.name + ' to unlock it.', 'loot');
+            s.queue.push({ kind: 'items', sid: sc.id, items: ['keycard:' + o.i] });
+          } else { o.done = true; log(s, sc.name + ' takes the ' + o.name + '.', 'loot'); }
         } else if (o.type === 'stash') {
+          o.done = true;
           log(s, sc.name + ' cracks open the ' + o.name + ': ' + o.reward.map(g => C.gear[g].name).join(', ') + '.', 'loot');
           s.queue.push({ kind: 'items', sid: sc.id, items: o.reward.slice() });
         } else if (o.type === 'survivor') {
+          o.done = true;
           const r = charDef(o.who);
           const x = { id: o.who, name: r.name, role: r.role, color: r.color, owner: sc.owner, cell: sc.cell, hp: C.heat.maxHp, xp: 0,
             hands: [r.gear[0] || null, r.gear[1] || null], pack: [null, null, null], perks: [r.start], used: 0, done: true, acted: false, freeUsed: {},
@@ -2375,7 +2399,8 @@
         if (!spend(s, sc, { n: 3 })) return 'Picking the lock takes 3 actions.';
         const c = a.door.split('-').map(Number).find(c => s.map.cells[c].t === 'room' && s.map.buildings[s.map.cells[c].b].locked != null);
         const b = s.map.buildings[s.map.cells[c].b];
-        b.locked = null;
+        const ko = (s.objs || [])[b.locked];
+        b.locked = null; if (ko && ko.type === 'key') ko.done = true;
         log(s, sc.name + ' picks the padlocks on the ' + b.name + '. No keycard needed.', 'loot');
         return null;
       }
@@ -2506,10 +2531,11 @@
     const item = p.items[0];
     const body = p.body && (s.bodies || []).find(b => b.sid === p.body);
     const drop = it => { if (body) body.items.push(it); else s.gearDiscard.push(it); };
-    if (a.slot === 'discard') drop(item);
+    if (a.slot === 'discard') { if (isKeycard(item) && !body) return 'Keep the keycard: make room for it in a slot.'; drop(item); }
     else {
       if (!SLOTS.includes(a.slot)) return 'Bad slot.';
       const old = slotGet(sc, a.slot);
+      if (isKeycard(old) && !body) return 'That slot holds the keycard. Pick another.';
       if (old) drop(old);
       slotSet(sc, a.slot, item);
     }
@@ -2523,6 +2549,7 @@
     los, edge, ek, neighbors, hollowsIn, scavIn, tierOf, teamTier, maxActions, actionsLeft,
     herdBody, herdForecast, herdPath, blastRing, gasNetwork, blastPreview, firePreview, objTargets, getCar, carEdge, walkable, bridgeDown, canGas, isCan, braceSides, burnable, dirTo, roadCell,
     currentPlayer, order, inventory, slotGet, has, getScav, living, SLOTS, buildMap,
+    isKeycard, keyObj, carriesKeyFor, keysDone, lockedBuildingOf,
     content: K
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

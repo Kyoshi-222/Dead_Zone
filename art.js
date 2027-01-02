@@ -1,4 +1,4 @@
-/* Dead Zone — board art v0.28.5
+/* Dead Zone — board art v0.29.2
    Draws the map as SVG strings from game state. No rules here, no DOM writes.
    Each cell is 100 units. Decoration is seeded by cell index so it never flickers. */
 (function (g) {
@@ -392,7 +392,7 @@
     const { rc } = geo(S), bs = S.map.buildings;
     const marked = new Set();
     (S.crates || []).forEach(c => { if (!c.taken) marked.add(c.cell); });
-    (S.objs || []).forEach(x => { if (!x.done) marked.add(x.cell); });
+    (S.objs || []).forEach(x => { if (!x.done && !x.taken) marked.add(x.cell); });
     if (S.exit >= 0) marked.add(S.exit);
     let o = '';
     for (const id in bs) {
@@ -550,6 +550,10 @@
   function body(b, color, x, y, rise) {
     let o = '<g transform="translate(' + x + ' ' + y + ')" opacity=".95">' + (rise ? '<rect x="-24" y="-30" width="48" height="13" rx="3" fill="#6a1a14"/><text y="-20" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="10" fill="#ffd0c4" letter-spacing="1">WILL RISE</text>' : '') + '<ellipse cx="0" cy="4" rx="22" ry="12" fill="#4d1511" opacity=".75"/><circle r="12" fill="#2a2220" stroke="' + color + '" stroke-width="2.5"/><path d="M-5 -5l10 10M5 -5l-10 10" stroke="#d6392a" stroke-width="3" stroke-linecap="round"/>' +
       '<text y="26" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="11" fill="#cdbfae" paint-order="stroke" stroke="#120e0c" stroke-width="3">' + b.name + '</text>';
+    // keycards on the body sit around its ring (one card each), with a tag saying how many
+    const kcs = (b.items || []).filter(i => /^keycard:/.test(i));
+    kcs.forEach((id, i) => { const an = (40 + i * 52) * Math.PI / 180, kx = f(22 * Math.sin(an)), ky = f(-22 * Math.cos(an)); o += '<g transform="translate(' + kx + ' ' + ky + ') scale(.72)">' + KEYCARD + '</g>'; });
+    if (kcs.length) o += LBL(0, 40, kcs.length > 1 ? kcs.length + ' KEYCARDS' : 'KEYCARD', '#1d3b75', '#dce8ff', 9);
     if (b.items && b.items.length) o += '<g transform="translate(-24 -18)"><circle r="12" fill="url(#gGold)"/><path d="M-8 -3h16l-2.5 12h-11z" fill="#9a7440" stroke="#2a1a0c" stroke-width="1.6" stroke-linejoin="round"/><path d="M-4 -3q4 -7 8 0" stroke="#2a1a0c" fill="none" stroke-width="1.6"/><text y="6.5" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="10" fill="#fff4dc">' + b.items.length + '</text></g>';
     return o + '</g>';
   }
@@ -608,9 +612,11 @@
     return '<g transform="translate(' + x + ' ' + y + ')"><rect x="-10" y="-12" width="20" height="24" rx="3" fill="#b8321f" stroke="#2a0c06" stroke-width="2"/><path d="M-6 -12v-5h8l4 5" fill="none" stroke="#2a0c06" stroke-width="2.5"/><path d="M-7 -6l14 12M7 -6l-14 12" stroke="#7a1a10" stroke-width="1.6"/>' +
       '<text y="24" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="10" fill="#f4d3c8" paint-order="stroke" stroke="#120e0c" stroke-width="3">' + (gas ? gas + ' GAS' : 'EMPTY') + '</text></g>';
   }
-  function itemSvg(it, x, y) {
+  const KEYCARD = '<rect x="-13" y="-9" width="26" height="18" rx="3" fill="#4f8cff" stroke="#0c1a33" stroke-width="2"/><rect x="-10" y="-5" width="8" height="6" rx="1" fill="#e9d27a"/><path d="M1 -4h9M1 0h9M-10 5h20" stroke="#dce8ff" stroke-width="1.6"/>';
+  function itemSvg(it, x, y, bare) {
     const G = g.DZ_CONTENT.gear[it.item] || {};
     if (/^gascan/.test(it.item)) return canSvg(x, y, G.gas);
+    if (/^keycard:/.test(it.item)) return '<g transform="translate(' + x + ' ' + y + ')">' + KEYCARD + '</g>' + (bare ? '' : LBL(x, y + 24, 'KEYCARD', '#1d3b75', '#dce8ff', 9));
     return '<g transform="translate(' + x + ' ' + y + ')"><rect x="-13" y="-10" width="26" height="20" rx="4" fill="#6b5a40" stroke="#1d150b" stroke-width="2"/><path d="M-13 -2h26" stroke="#1d150b" stroke-width="1.5"/>' +
       '<text y="24" text-anchor="middle" font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700" font-size="10" fill="#e8dcc8" paint-order="stroke" stroke="#120e0c" stroke-width="3">' + esc((G.name || it.item).toUpperCase()) + '</text></g>';
   }
@@ -694,7 +700,14 @@
     const { rc } = geo(S);
     let o = '';
     Object.keys(S.gas || {}).forEach(k => { const [r, c] = rc(+k); o += gasZone(+k, c * U, r * U); });
-    (S.items || []).forEach((it, k) => { const [r, c] = rc(it.cell); o += itemSvg(it, c * U + 26 + (k % 2) * 10, r * U + 70); });
+    // dropped things in one zone sit side by side; several keycards share one "N KEYCARDS" tag
+    const perZone = {}, kz = {};
+    (S.items || []).forEach(it => { if (/^keycard:/.test(it.item)) kz[it.cell] = (kz[it.cell] || 0) + 1; });
+    (S.items || []).forEach(it => {
+      const j = perZone[it.cell] = (perZone[it.cell] || 0) + 1, [r, c] = rc(it.cell), x = c * U + 22 + ((j - 1) % 3) * 28, y = r * U + 66 - Math.floor((j - 1) / 3) * 26;
+      o += itemSvg(it, x, y, kz[it.cell] > 1);
+    });
+    Object.keys(kz).forEach(cl => { if (kz[cl] > 1) { const [r, c] = rc(+cl); o += LBL(c * U + 50, r * U + 44, kz[cl] + ' KEYCARDS', '#1d3b75', '#dce8ff', 9); } });
     (S.gens || []).forEach(gn => { const [r, c] = rc(gn.cell); o += genSvg(gn, c * U, r * U); });
     (S.terminals || []).forEach(t => { const [r, c] = rc(t.cell); o += termSvg(t, c * U, r * U, S); });
     (S.boats || []).forEach(b => { const [r, c] = rc(b.cell); o += boatSvg(b, c * U, r * U); });
@@ -725,7 +738,7 @@
     const away = railAway; // rode off with the train
     S.crates.forEach(cr => { if (!cr.taken && !away(cr.cell)) { const [r, c] = rc(cr.cell); o += rg(cr.cell, crate(c * U + 64, r * U + 6) + '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c * U + 56) + '" y="' + (r * U + 39) + '" width="46" height="15" rx="3" fill="#e8b13a"/><text x="' + (c * U + 79) + '" y="' + (r * U + 50.5) + '" text-anchor="middle" font-size="11" fill="#2a1d06" letter-spacing="1">CRATE</text></g>'); } });
     (S.objs || []).forEach(ob => {
-      if (ob.done || away(ob.cell)) return;
+      if (ob.done || ob.taken || away(ob.cell)) return;   // a taken keycard travels with its carrier
       const [r, c] = rc(ob.cell), st = OBJ_STYLE[ob.type] || OBJ_STYLE.stash, lab = st[2], wd = lab.length * 7 + 10;
       o += rg(ob.cell, objIcon(ob.type, c * U + 64, r * U + 6) + '<g font-family="Barlow Condensed,Arial Narrow,sans-serif" font-weight="700"><rect x="' + (c * U + 96 - wd) + '" y="' + (r * U + 39) + '" width="' + wd + '" height="15" rx="3" fill="' + st[0] + '"/><text x="' + (c * U + 96 - wd / 2) + '" y="' + (r * U + 50.5) + '" text-anchor="middle" font-size="11" fill="' + st[1] + '" letter-spacing="1">' + lab + '</text></g>');
     });

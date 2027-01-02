@@ -1,4 +1,4 @@
-/* Dead Zone — content pack v0.28.5
+/* Dead Zone — content pack v0.29.2
    Everything the rules engine plays with lives here as plain data.
    To reskin or expand the game, edit or replace this file: new gear, enemy types,
    perks, scavengers, map blocks and ops need no engine changes unless they bring a
@@ -6,7 +6,7 @@
 (function (g) {
   const C = {};
 
-  C.meta = { name: 'Dead Zone', version: '0.28.5' };
+  C.meta = { name: 'Dead Zone', version: '0.29.2' };
 
   /* Heat: one track per scavenger. Kills and objectives raise it; each tier unlocks
      something, and the hottest living scavenger sets how hard the surges hit. */
@@ -65,6 +65,7 @@
     molotov:  { name: 'Molotov',      kind: 'ranged', fire: true, range: [0, 1], loud: true, consumed: true,
                 note: 'Burns everything in the zone: every Hollow dies, scavengers there take 2 wounds. Blows a car with gas at once. Lights gas.' },
     flashlight:{ name: 'Flashlight',  kind: 'util',   note: 'Scavenge draws one extra card (anywhere in inventory).' },
+    keycard:  { name: 'Keycard',      kind: 'key', note: 'Opens a padlocked building: use it on one of its doors (1 action). If the carrier falls, it stays on their body for someone to fetch.' },
     bandage:  { name: 'Bandage',      kind: 'util',   heal: 1, consumed: true, note: 'Action: heal 1 wound on a scavenger in your zone.' },
     medkit:   { name: 'Medkit',       kind: 'util',   heal: 3, consumed: true, note: 'Action: heal every wound on a scavenger in your zone.' },
     alarm:    { name: 'Alarm Clock',  kind: 'ranged', lure: 3, range: [1, 3], consumed: true,
@@ -77,6 +78,8 @@
     gascan2:  { name: 'Gas Can (full)',  kind: 'util', gas: 2, note: 'Pour a 3-zone trail (uses 1 gas), fuel a generator, or drop it and shoot it.' }
   };
   C.canFor = n => 'gascan' + Math.max(0, Math.min(2, n));
+  // a keycard in play is 'keycard:<objective>': every lookup of one finds the Keycard entry
+  C.gear = new Proxy(C.gear, { get: (t, k) => (k in t ? t[k] : (typeof k === 'string' && k.startsWith('keycard:') ? t.keycard : undefined)) });
 
   /* Loot by building kind. Each room (zone) can be scavenged once, drawing from its building's table.
      tag: shown on the roof so players know what's inside. 'ambush' is not an item: a Shambler lunges
@@ -655,10 +658,10 @@
     }, C.cutMap(TTB)),
     {
       id: 'lockdown', name: 'Op 3 \u2014 Lockdown', size: [3, 3], tileSize: 4,
-      brief: 'The town\u2019s been sealed off and the supply drops landed all over it. Grab any three of the five crates, then get out along the west road. The gun store\u2019s shutters are down; the keycard is in the police station.',
+      brief: 'The town\u2019s been sealed off and the supply drops landed all over it. Grab any three of the five crates and unlock the gun store, then get out along the west road. The gun store\u2019s shutters are down; its keycard is in the police station.',
       tips: [
         'Five crates, you only need three: pick the ones you can reach. They\u2019re in the Bar, the Fire Station, the Motel, the Church and the Warehouse.',
-        'The keycard is in the Police Station (top left). It unlocks the Gun Store next door, which has a bonus stash: shotgun, rifle, submachine gun.',
+        'The keycard is in the Police Station (top left). Whoever takes it carries it: walk it to a Gun Store door and use it (1 action). The EXIT stays shut until the Gun Store is open. Inside is a bonus stash: shotgun, rifle, submachine gun.',
         'Taking the keycard trips the police alarm: a breach opens on the west road, right by the EXIT.',
         'Bonus: Sal, the cook, is holed up in the 24h Diner in the middle of town.',
         'Streets are two lanes wide here, like the Supply Run. The Hollow come in at the road ends.'
