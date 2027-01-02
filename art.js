@@ -1,4 +1,4 @@
-/* Dead Zone — board art v0.27.2
+/* Dead Zone — board art v0.28.0
    Draws the map as SVG strings from game state. No rules here, no DOM writes.
    Each cell is 100 units. Decoration is seeded by cell index so it never flickers. */
 (function (g) {

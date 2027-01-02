@@ -1,4 +1,4 @@
-/* Dead Zone — op editor v0.27.2
+/* Dead Zone — op editor v0.28.0
    Make ops the way the board game does: lay modular 4×4 city blocks side by side, rotate them so their
    roads meet in two-lane streets, then drop markers (start, exit, crates, keycards, stashes, survivors,
    breaches) and write the briefing. Uses the same op format as content.js;

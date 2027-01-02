@@ -85,7 +85,34 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#1a1411;bor
 /* spectators don't get the action bar; TV layout gives the board the whole screen */
 body.spect #actbar,body.spect #bUndo{display:none}
 body.tv .side,body.tv #hint,body.tv #keybox{display:none}
-body.tv main.game{grid-template-columns:1fr !important}
+/* TV layout: [squad] [board] [objectives]; each side can be switched off */
+.tvpane{display:none}
+body.tv main.game{grid-template-columns:auto minmax(0,1fr) auto !important;max-width:none}
+body.tv .tvleft{display:flex;flex-direction:column;gap:10px;grid-column:1;grid-row:1;width:clamp(240px,22vw,330px)}
+body.tv .boardwrap{grid-column:2;grid-row:1}
+body.tv .tvright{display:flex;flex-direction:column;gap:10px;grid-column:3;grid-row:1;width:clamp(240px,22vw,330px)}
+body.tv.tv-nosquad .tvleft,body.tv.tv-noright .tvright{display:none}
+body.tv.tv-noturn #turn{display:none}
+.tvh{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}.tvh h2{margin:0}.tvh small{color:var(--mute)}.tvh button{min-height:32px;padding:0 10px;font-size:14px}
+.tvsq{display:flex;flex-direction:column;gap:6px;padding:10px}
+.tvsc{display:flex;gap:10px;align-items:center;text-align:left;padding:7px 9px;border-radius:10px;border:1px solid var(--line);border-left:6px solid var(--pc);background:#0003;width:100%;min-height:0}
+.tvsc.open{border-color:var(--pc);background:#ffffff0d}
+.tvsc.done,.tvsc.gone{opacity:.5}
+.tvsc.acting{box-shadow:0 0 0 2px var(--pc),0 0 12px color-mix(in srgb,var(--pc) 55%,transparent)}
+.tvp{width:44px;height:44px;flex:none}.tvp svg{width:100%;height:100%}
+.tvn{display:flex;flex-direction:column;min-width:0;flex:1}.tvn b{font:700 19px "Barlow Condensed"}.tvn small{color:var(--mute);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tvstat{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px}
+.tvstat .hp{display:flex;gap:3px}.tvstat .pip{width:11px;height:11px}
+.tvstat .heatchip{font:700 12px "Barlow Condensed";padding:0 5px;border-radius:4px;color:#140f0c}.tvstat .xp{font-size:12px;color:var(--mute)}
+.tvstat .aps{display:flex;gap:3px;margin-left:auto}.tvstat .ap{width:11px;height:11px}.tvstat .ap.x{background:#3a302a}
+.tvcard{margin:-2px 0 4px 10px;padding:8px 10px;border-left:3px solid var(--pc);background:#0002;border-radius:0 8px 8px 0;font-size:14px;display:flex;flex-direction:column;gap:4px}
+.tvcard .lab{min-width:42px;display:inline-block}
+.cando{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}.cando span{font:600 13px Barlow,sans-serif;padding:2px 7px;border-radius:6px;border:1px solid var(--pc);background:#0004}
+.tvobj .objhead button{display:none}
+.tvlog p{margin:3px 0;font-size:14px;color:#d9cdbb}
+.mbox .tvopts{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px}
+.mbox .tvopt{display:flex;flex-direction:column;gap:2px;text-align:left;padding:10px 12px}.mbox .tvopt small{color:var(--mute);font:500 13px Barlow,sans-serif}
+.mbox .tvopt.on{border-color:#f0c75e;box-shadow:0 0 0 1px #f0c75e}
 /* remote-friendly focus */
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #f0c75e;outline-offset:2px}
 /* turn, bot controls and zoom live in the top bar, right of New game; they take a row of their own when the bar is narrow */
@@ -276,6 +303,7 @@ body.editing .top .topctl{display:none}
 .mapkey small{display:block;color:var(--mute);font-size:12px}
 </style>
 <main class="game">
+  <aside class="tvpane tvleft" id="tvLeft" aria-label="Squad"></aside>
   <section class="boardwrap">
     <div class="boardscroll" id="boardScroll">
     <div id="board" aria-label="Game board">
@@ -289,6 +317,7 @@ body.editing .top .topctl{display:none}
     <div class="actbar" id="actbar" aria-label="Actions"></div>
     <details class="keybox" id="keybox"><summary>Map Legend</summary><div class="mapkey" id="mapkey"></div></details>
   </section>
+  <aside class="tvpane tvright" id="tvRight" aria-label="Objectives"></aside>
 
 <style>
 .side{display:flex;flex-direction:column;gap:14px}

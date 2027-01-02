@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.27.2
+/* Dead Zone — UI v0.28.0
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -252,7 +252,7 @@
     if (document.body.classList.contains('tv') || document.body.classList.contains('spect')) {
       // spectators and TVs have no action bar: the board takes the screen, minus the turn line
       const sc = $('boardScroll'), top = sc ? sc.getBoundingClientRect().top + scrollY : 120;
-      return Math.round(Math.max(240, vh - top - 70));
+      return Math.round(Math.max(240, vh - top - (document.body.classList.contains('tv') && document.body.classList.contains('tv-noturn') ? 24 : 70)));
     }
     if (vw > 980) {
       // wide: fill the screen below the top bar, leaving room for the action bar under the board
@@ -331,6 +331,15 @@
           hl += '<rect class="door tg tgt pulse" data-k="' + k + '" x="' + R[0] + '" y="' + R[1] + '" width="' + R[2] + '" height="' + R[3] + '" rx="6" fill="#f6a24f" fill-opacity=".6" stroke="#ffd08a" stroke-width="3"/>';
         });
       }
+    }
+    else if (NR && sc && !ui.busy && !ui.preview && S.phase === 'players' && !sc.done && !sc.dead && !sc.escaped && D.actionsLeft(sc) + (sc.free ? 1 : 0) >= 0) {
+      // a look, not a control: where this scavenger could move right now (dashed, in its player's colour)
+      const pk = colorOf(sc);
+      D.moveTargets(S, sc).forEach(m => {
+        const { r, c } = cellXY(m.cell), x = c * U, y = r * U;
+        hl += '<rect class="tgt peek" x="' + (x + 7) + '" y="' + (y + 7) + '" width="' + (U - 14) + '" height="' + (U - 14) + '" rx="8" fill="' + pk + '" fill-opacity=".08" stroke="' + pk + '" stroke-width="3" stroke-dasharray="9 7"/>';
+        if (m.cost !== 1) hl += '<g opacity=".85"><rect x="' + (x + 8) + '" y="' + (y + 8) + '" width="44" height="20" rx="5" fill="' + pk + '"/><text x="' + (x + 30) + '" y="' + (y + 23) + '" text-anchor="middle" font-family="Barlow Condensed,sans-serif" font-weight="700" font-size="14" fill="#140f0c">' + (m.cost === 0 ? 'free' : m.cost + ' acts') + '</text></g>';
+      });
     }
     $('gHl').innerHTML = hl;
     $('labels').innerHTML = labs;
@@ -1133,7 +1142,8 @@
     if (!S) return;
     const kk = S.opId + '|' + (S.cars || []).length + '|' + !!S.herd + '|' + (S.items || []).length;
     if (ui.keyK !== kk) { ui.keyK = kk; renderKey(); }
-    renderHeader(); renderBoard(); renderTurn(); renderObj(); renderCard(); renderActs(); renderTeam(); renderLog();
+    if (NR) tvFollow();
+    renderHeader(); renderBoard(); renderTurn(); renderObj(); renderCard(); renderActs(); renderTeam(); renderLog(); renderTV();
   }
 
   /* ---------- modals ---------- */
@@ -1395,6 +1405,11 @@
   });
 
   $('team').addEventListener('click', e => { const b = e.target.closest('[data-sid]'); if (b) pick(b.dataset.sid); });
+  $('tvLeft').addEventListener('click', e => {
+    if (e.target.closest('[data-tv=follow]')) { ui.tvPinned = false; tvFollow(); render(); return; }
+    const b = e.target.closest('[data-sid]'); if (!b) return;
+    ui.tvPinned = NR && netRole() !== 'player' ? true : ui.tvPinned; pick(b.dataset.sid);
+  });
 
   function onActClick(e) {
     const sc = selScav();
@@ -1606,7 +1621,7 @@
   function enterRoom(rid) {
     leaveListeners();
     NR = { rid, uid: DZ_NET.uid, meta: null, members: {}, claims: {}, setup: null, game: null, gid: null, next: 0, hi: 0, buf: new Map(), offs: [], bsteps: {} };
-    document.body.classList.add('net');
+    document.body.classList.add('net'); tvClasses();
     try { ST().setItem('deadzone.room', JSON.stringify({ rid, name: '' })); } catch (e) {}
     history.replaceState(null, '', location.pathname + location.search + '#room=' + rid);
     const db = N();
@@ -1640,7 +1655,7 @@
   async function leaveRoom(quiet) {
     if (!NR) return showTitle();
     const r = NR; leaveListeners(); NR = null;
-    document.body.classList.remove('net', 'spect', 'tv');
+    document.body.classList.remove('net', 'spect', 'tv', 'tv-nosquad', 'tv-noobj', 'tv-nolog', 'tv-noturn', 'tv-noright');
     try { ST().removeItem('deadzone.room'); } catch (e) {}
     history.replaceState(null, '', location.pathname + location.search);
     if (!quiet) {
@@ -1916,7 +1931,7 @@
     if (!playing) items.push(['roomsetup', 'Room setup']);
     if (role === 'player') items.push(['spect', 'Switch to spectator']);
     else if (!playing) items.push(['play', 'Join as a player']);
-    items.push(['tv', tv ? 'Normal layout' : 'TV layout'], ['link', 'Room link & QR code'], ['resync', 'Resync the board']);
+    items.push(['tv', 'TV layout' + (tv ? ' (on)' : '') + '\u2026'], ['link', 'Room link & QR code'], ['resync', 'Resync the board']);
     if (adm) items.push(['pw', NR.meta.pw ? 'Change password' : 'Set a password'], ['close', 'Close room']);
     items.push(['leave', 'Leave room']);
     m.innerHTML = '<div class="rmh">' + esc(NR.meta ? NR.meta.name : '') + (adm ? ' \u00b7 admin' : '') + '</div>' + items.map(([k, t]) => '<button data-rm="' + k + '">' + esc(t) + '</button>').join('');
@@ -1933,7 +1948,7 @@
     else if (k === 'roomsetup') showRoomSetup();
     else if (k === 'spect') db.update(RP('members/' + NR.uid), { role: 'spectator' });
     else if (k === 'play') db.update(RP('members/' + NR.uid), { role: 'player' });
-    else if (k === 'tv') { document.body.classList.toggle('tv'); sizeBoard(); render(); }
+    else if (k === 'tv') showTvSettings();
     else if (k === 'link') showRoomLink();
     else if (k === 'resync') { if (NR.game) startNetGame(NR.game); }
     else if (k === 'pw') showPassword();
@@ -1995,6 +2010,80 @@
     }, 'wide');
     ui.roomModal = 'members';
     restoreFocus(keep);
+  }
+
+  /* --- TV layout: squad down one side, objectives down the other, each part optional --- */
+  const TV_DEF = { squad: true, card: true, obj: true, log: false, turn: true, follow: true };
+  function tvOpts() { if (!ui.tvo) { let o = null; try { o = JSON.parse(localStorage.getItem('deadzone.tv') || 'null'); } catch (e) {} ui.tvo = Object.assign({}, TV_DEF, o || {}); } return ui.tvo; }
+  function tvSave() { try { localStorage.setItem('deadzone.tv', JSON.stringify(ui.tvo)); } catch (e) {} tvClasses(); sizeBoard(); render(); }
+  function tvClasses() { const o = tvOpts(), b = document.body.classList; ['squad', 'obj', 'log', 'turn'].forEach(k => b.toggle('tv-no' + k, !o[k])); b.toggle('tv-noright', !o.obj && !o.log); }
+  // Spectators "follow the action": the squad card and the board show whoever acted last, unless you pinned someone.
+  function tvFollow() {
+    if (!S || ui.preview || !NR || netRole() === 'player' || !tvOpts().follow || ui.tvPinned) return;
+    const a = S.active != null && D.getScav(S, S.active);
+    if (a && !a.dead && !a.escaped) ui.sel = a.id;
+  }
+  function canDo(sc) {
+    if (S.phase !== 'players' || sc.done || sc.dead || sc.escaped) return [];
+    const o = D.options(S, sc); if (!o) return [];
+    const L = [];
+    if (o.moves.length) L.push('Move \u00b7 ' + o.moves.length + ' zone' + (o.moves.length === 1 ? '' : 's'));
+    if (o.melee.length) L.push('Melee');
+    if (o.ranged.length) L.push('Shoot');
+    if (o.doors.length) L.push('Open a door');
+    if (o.scavenge) L.push('Search');
+    if (o.crate) L.push('Grab the crate');
+    if (o.objective) L.push(o.objective.label || 'Objective');
+    if ((o.heal || []).length || (o.bandage || []).length || (o.medkit || []).length) L.push('Heal');
+    if ((o.give || []).length) L.push('Trade');
+    if (o.escape) L.push('Escape');
+    if (o.racket && L.length < 7) L.push('Make racket');
+    return L;
+  }
+  function renderTV() {
+    if (!document.body.classList.contains('tv') || !S) return;
+    const o = tvOpts(), spect = NR && netRole() !== 'player';
+    let h = '';
+    if (o.squad) {
+      h += '<div class="box tvsq"><div class="tvh"><h2>Squad</h2>' + (spect && o.card ? (ui.tvPinned ? '<button data-tv="follow" title="Show whoever acts">Follow action</button>' : '<small>following the action</small>') : '') + '</div>';
+      S.scav.forEach(x => {
+        const t = tierInfo(x.xp), max = D.maxActions(x), left = Math.max(0, max - x.used), open = o.card && x.id === ui.sel && !ui.preview;
+        const st = x.dead ? 'dead' : x.escaped ? 'escaped' : S.phase !== 'players' || ui.preview ? '' : x.done ? 'done' : x.acted ? 'acting' : 'ready';
+        h += '<button class="tvsc ' + scState(x) + (open ? ' open' : '') + (x.dead || x.escaped ? ' gone' : '') + '" data-sid="' + x.id + '" style="--pc:' + colorOf(x) + '">' +
+          '<span class="tvp">' + DZ_ART.portrait(x) + '</span><span class="tvn"><b>' + esc(x.name) + '</b><small>' + esc(NR ? ownerName(x) : S.players[x.owner].name) + (st ? ' \u00b7 ' + st : '') + '</small>' +
+          '<span class="tvstat"><span class="hp">' + Array.from({ length: C.heat.maxHp }, (_, i) => '<i class="pip' + (i < x.hp ? '' : ' x') + '"></i>').join('') + '</span>' +
+          '<span class="heatchip" style="background:' + t.color + '">' + t.id + '</span><span class="xp">' + x.xp + ' heat</span>' +
+          (x.dead || x.escaped ? '' : '<span class="aps">' + Array.from({ length: max }, (_, i) => '<i class="ap' + (i < left ? '' : ' x') + '"></i>').join('') + '</span>') + '</span></span></button>';
+        if (open) {
+          const inv = D.inventory(x), hands = [0, 1].map(i => x.hands[i] ? C.gear[x.hands[i]].name : 'empty'), pack = inv.slice(2).filter(Boolean).map(g => C.gear[g].name);
+          const cd = canDo(x);
+          h += '<div class="tvcard" style="--pc:' + colorOf(x) + '"><div><span class="lab">Hands</span> ' + esc(hands.join(' \u00b7 ')) + '</div>' +
+            '<div><span class="lab">Pack</span> ' + esc(pack.length ? pack.join(' \u00b7 ') : 'empty') + '</div>' +
+            (cd.length ? '<div class="cando">' + cd.map(c => '<span>' + esc(c) + '</span>').join('') + '</div>' : '') + '</div>';
+        }
+      });
+      h += '</div>';
+    }
+    $('tvLeft').innerHTML = h;
+    let r = '';
+    if (o.obj) r += '<div class="box tvobj">' + $('obj').innerHTML + '</div>';
+    if (o.log) r += '<div class="box tvlog"><h2>Recent</h2>' + S.log.slice(-7).map(l => '<p class="' + l.k + '">' + esc(l.m) + '</p>').join('') + '</div>';
+    $('tvRight').innerHTML = r;
+  }
+  function showTvSettings() {
+    const o = tvOpts(), on = document.body.classList.contains('tv');
+    const row = (k, label, sub) => '<button data-m="tog" data-v="' + k + '" class="tvopt' + (o[k] ? ' on' : '') + '" aria-pressed="' + !!o[k] + '"><b>' + (o[k] ? '\u2713 ' : '') + esc(label) + '</b><small>' + esc(sub) + '</small></button>';
+    openModal('<h2>TV layout</h2><p>For the screen everyone watches. These settings are saved on this device only.</p>' +
+      '<div class="players"><button data-m="use" data-v="1" class="' + (on ? 'on' : '') + '">TV layout on</button><button data-m="use" data-v="0" class="' + (!on ? 'on' : '') + '">Off (normal layout)</button></div>' +
+      '<h3>Show</h3><div class="tvopts">' + row('squad', 'Squad', 'Everyone\u2019s health, heat and actions, down the left side') + row('card', 'Character details', 'Hands, pack and what they can do, for one scavenger at a time') +
+      row('follow', 'Follow the action', 'Details and move zones jump to whoever acts. Pick someone to pin them.') + row('obj', 'Objectives', 'Down the right side') + row('log', 'Recent events', 'The last few log lines, under the objectives') + row('turn', 'Turn line', 'Under the board') + '</div>' +
+      '<div class="players" style="margin-top:10px"><button data-m="preset" data-v="board">Board only</button><button data-m="preset" data-v="all">Everything</button><button data-m="preset" data-v="default">Default</button></div>' +
+      '<div class="btns"><button class="primary" data-m="done">Done</button></div>', {
+      tog: k => { o[k] = !o[k]; if (k === 'follow' && o.follow) ui.tvPinned = false; tvSave(); showTvSettings(); },
+      use: v => { document.body.classList.toggle('tv', v === '1'); tvClasses(); sizeBoard(); render(); showTvSettings(); },
+      preset: v => { Object.assign(o, v === 'board' ? { squad: false, card: false, obj: false, log: false, turn: false } : v === 'all' ? { squad: true, card: true, obj: true, log: true, turn: true, follow: true } : TV_DEF); ui.tvPinned = false; tvSave(); showTvSettings(); },
+      done: () => { closeModal(); netChanged(); }
+    });
   }
 
   /* --- TV remotes and keyboards: arrow keys move between buttons, Enter presses --- */
