@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.28.4
+/* Dead Zone — UI v0.28.5
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -1096,7 +1096,7 @@
     let c = $('combat');
     if (!c) { c = document.createElement('div'); c.id = 'combat'; c.className = 'combat'; c.addEventListener('click', () => hideCombat());
       // hovering holds it open; moving off restarts a short read timer
-      c.addEventListener('mouseenter', () => clearTimeout(showCombat.h));
+      c.addEventListener('pointermove', () => clearTimeout(showCombat.h));
       c.addEventListener('mouseleave', () => { if (c.classList.contains('show')) { clearTimeout(showCombat.h); showCombat.h = setTimeout(hideCombat, 2500); } });
       $('board').appendChild(c); }
     c.className = 'combat ' + T.tone;
@@ -1523,6 +1523,7 @@
   function showTitle() {
     let saved = null; try { saved = JSON.parse(ST().getItem('deadzone.room') || 'null'); } catch (e) {}
     openModal('<div class="title"><h1>DEAD ZONE</h1><p>A co-op survival game in a city taken by the Hollow.</p></div>' +
+      '<p class="hint" style="text-align:center;margin:0">v' + esc((C.meta && C.meta.version) || '') + '</p>' +
       '<div class="modes"><button class="primary" data-m="single"><b>Single device</b><small>Play here, alone or passing the screen around.</small></button>' +
       '<button data-m="multi"><b>Multi device</b><small>Everyone on their own phone, tablet or computer. A TV can watch.</small></button>' +
       (saved && saved.rid ? '<button data-m="rejoin"><b>Rejoin ' + esc(saved.name || 'your room') + '</b><small>Go back to the room you were in.</small></button>' : '') + '</div>',
@@ -1653,6 +1654,8 @@
       ui.botPaused = !!m.botPaused; ui.botSpeed = m.botSpeed || 'normal';
       try { ST().setItem('deadzone.room', JSON.stringify({ rid, name: m.name })); } catch (e) {}
       if (m.status !== 'playing' && NR.gid) { NR.gid = null; stopLog(); }
+      // back to setup: drop whatever was on screen (the end-of-op box, a choice) so the setup page can come up
+      if (was && was.status === 'playing' && m.status !== 'playing') { hideCombat(); banner(null); closeModal(); }
       if (was && was.paused !== m.paused) toast(m.paused ? 'The admin paused the game.' : 'The game is back on.');
       netChanged();
     }));
@@ -1857,6 +1860,7 @@
   function applyEntry(e) {
     if (e.aj) { try { e = Object.assign({}, e, { a: JSON.parse(e.aj) }); } catch (x) { return; } }
     const mine = e.by === NR.uid;
+    hideCombat();
     if (mine) { ui.pending = false; if (e.k === 'bot') NR.botPending = false; }
     if (e.k === 'bot') NR.lastBot = NOW();
     if (e.k === 'undo') {
