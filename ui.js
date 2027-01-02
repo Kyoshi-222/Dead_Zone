@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.28.3
+/* Dead Zone — UI v0.28.4
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -1783,7 +1783,7 @@
     ui.roomSetupOpen = true;
     const H = {
       role: v => N().update(RP('members/' + NR.uid), { role: v }).then(() => { if (v === 'spectator') Object.keys(NR.claims).forEach(k => { if (NR.claims[k] === NR.uid) N().set(RP('claims/' + k), 'bot'); }); }),
-      op: v => { const o = resolveOp(v); N().update(RP('setup'), { op: v, opData: C.ops.includes(o) ? null : o }); },
+      op: v => { const o = resolveOp(v); N().update(RP('setup'), { op: v, opData: null, opJ: C.ops.includes(o) ? null : JSON.stringify(o) }); },
       diff: v => N().update(RP('setup'), { difficulty: v }),
       kit: v => N().update(RP('setup'), { kit: v === '1' }),
       pick: v => N().set(RP('setup/picks/' + v), picks[v] ? null : true),
@@ -1812,12 +1812,12 @@
   }
 
   async function netStart() {
-    const st = NR.setup || {}, op = st.opData || resolveOp(st.op || C.ops[0].id), RR = rosterRule(op);
+    const st = NR.setup || {}, op = (st.opJ && JSON.parse(st.opJ)) || resolveOp(st.op || C.ops[0].id), RR = rosterRule(op);
     const ids = ALLCH().map(r => r.id).filter(id => (st.picks || {})[id] || RR.req.includes(id)).filter(id => !RR.ex.has(id));
     if (!ids.length) return toast('Pick at least one scavenger.');
     const gid = DZ_NET.newId(), upd = {};
     ids.forEach(id => { const c = NR.claims[id]; if (!c || (c !== 'bot' && (!NR.members[c] || NR.members[c].role !== 'player'))) upd['claims/' + id] = 'bot'; });
-    upd.game = { gid, start: { op: op.id, opData: C.ops.includes(op) ? null : op, players: [{ name: 'Squad' }], picks: ids.map(id => ({ id, owner: 0 })), difficulty: st.difficulty || 'standard', kit: st.kit !== false, seed: (Math.random() * 4294967295) >>> 0 } };
+    upd.game = { gid, startJ: JSON.stringify({ op: op.id, opData: C.ops.includes(op) ? null : op, players: [{ name: 'Squad' }], picks: ids.map(id => ({ id, owner: 0 })), difficulty: st.difficulty || 'standard', kit: st.kit !== false, seed: (Math.random() * 4294967295) >>> 0 }) };
     upd.logs = null;
     upd['meta/status'] = 'playing'; upd['meta/opName'] = op.name.replace(/^Op \d+ \u2014 /, ''); upd['meta/paused'] = false;
     await N().update(RP(''), upd);
@@ -1827,7 +1827,7 @@
   function startNetGame(g) {
     stopLog();
     NR.gid = g.gid; NR.next = 0; NR.hi = 0; NR.buf = new Map(); NR.bsteps = {}; NR.botPending = false; ui.pending = false;
-    const st = Object.assign({}, g.start);
+    const st = g.startJ ? JSON.parse(g.startJ) : Object.assign({}, g.start);
     if (st.opData) st.opData = JSON.parse(JSON.stringify(st.opData));
     S = D.newGame(st);
     undo = []; ui.preview = false; ui.sel = null; ui.mode = null; ui.slot = null; ui.rollId = null; ui.botWhy = '';
@@ -1855,6 +1855,7 @@
   }
   // Apply one shared entry. Every device does exactly this, in the same order, so they all end up in the same state.
   function applyEntry(e) {
+    if (e.aj) { try { e = Object.assign({}, e, { a: JSON.parse(e.aj) }); } catch (x) { return; } }
     const mine = e.by === NR.uid;
     if (mine) { ui.pending = false; if (e.k === 'bot') NR.botPending = false; }
     if (e.k === 'bot') NR.lastBot = NOW();
@@ -1920,13 +1921,21 @@
   // Claim the next free slot in the list. If someone else got there first, try the one after.
   async function netPost(e) {
     const gid = NR.gid;
-    e.t = NOW();
-    for (let n = Math.max(NR.hi, NR.next), tries = 0; tries < 40; n++, tries++) {
-      if (!NR || NR.gid !== gid) return;
-      const ok = await N().transaction(RP('logs/' + gid + '/' + DZ_NET.logKey(n)), cur => (cur == null ? e : undefined));
-      if (ok) { touchAct(); return; }
+    const rec = { k: e.k, by: e.by, t: NOW() };
+    if (e.a) rec.aj = JSON.stringify(e.a);
+    if (e.k === 'bot') { rec.choice = !!e.choice; if (e.sid != null) rec.sid = e.sid; if (e.why) rec.why = String(e.why); }
+    try {
+      for (let n = Math.max(NR.hi, NR.next), tries = 0; tries < 40; n++, tries++) {
+        if (!NR || NR.gid !== gid) return;
+        const ok = await N().transaction(RP('logs/' + gid + '/' + DZ_NET.logKey(n)), cur => (cur == null ? rec : undefined));
+        if (ok) { touchAct(); return; }
+      }
+      throw new Error('the list was busy');
+    } catch (err) {
+      console.error('Dead Zone: move not sent', err, e);
+      if (NR) { ui.pending = false; NR.botPending = false; }
+      toast('Couldn\u2019t send that move (' + (err && err.message || err) + ').');
     }
-    ui.pending = false; NR.botPending = false; toast('Couldn\u2019t send that move. Try again.');
   }
 
   // One device plays the bots' scavengers and everyone else sees the moves arrive. That's the admin while their screen is on;
@@ -1938,6 +1947,7 @@
     return e ? e[0] : NR.meta && NR.meta.admin;
   }
   const isDriver = () => !!(NR && NR.meta && botDriver() === NR.uid && !document.hidden);
+  window.DZ_NETDIAG = () => NR && JSON.stringify({ gid: NR.gid, next: NR.next, hi: NR.hi, buf: [...NR.buf.keys()], busy: ui.busy, botT: !!ui.botT, pending: NR.botPending, paused: ui.botPaused, mpaused: NR.meta && NR.meta.paused, driver: botDriver(), me: NR.uid, hidden: document.hidden, phase: S && S.phase, q: S && S.queue.length });
   function netBotSchedule() {
     clearTimeout(ui.botT); ui.botT = null;
     if (!NR || !NR.gid || !isDriver() || ui.botPaused || NR.botPending || ui.busy || (NR.meta && NR.meta.paused)) return;
