@@ -1,4 +1,4 @@
-/* Dead Zone — content pack v0.28.0
+/* Dead Zone — content pack v0.28.3
    Everything the rules engine plays with lives here as plain data.
    To reskin or expand the game, edit or replace this file: new gear, enemy types,
    perks, scavengers, map blocks and ops need no engine changes unless they bring a
@@ -6,7 +6,7 @@
 (function (g) {
   const C = {};
 
-  C.meta = { name: 'Dead Zone', version: '0.28.0' };
+  C.meta = { name: 'Dead Zone', version: '0.28.3' };
 
   /* Heat: one track per scavenger. Kills and objectives raise it; each tier unlocks
      something, and the hottest living scavenger sets how hard the surges hit. */

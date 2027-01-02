@@ -1,4 +1,4 @@
-/* Dead Zone — UI v0.28.0
+/* Dead Zone — UI v0.28.3
    Draws the state from engine.js and turns clicks into DZ.apply() actions.
    Holds no rules of its own. */
 {
@@ -120,11 +120,11 @@
     if (mv.hollows) return flow();
     const sc = D.getScav(S, mv.sid);
     const line = mv.choice ? mv.why : (sc ? sc.name + ' ' : '') + mv.why;
-    const before = JSON.stringify(S), cpBefore = D.currentPlayer(S);
+    const before = JSON.stringify(S), cpBefore = D.currentPlayer(S), L0 = S.log.length;
     const err = DZ_BOT.step(S, mv);
     if (err) { ui.botPaused = true; toast('The bot got stuck: ' + err + ' Paused.'); render(); return; }
     hideCombat();
-    S.log.push({ r: S.round, m: '\u25B8 ' + line, k: 'bot' });
+    S.log.splice(L0, 0, { r: S.round, m: '\u25B8 ' + line, k: 'bot' });
     ui.botWhy = line;
     recordUndo(mv.choice ? null : mv.action, before, cpBefore);
     if (sc && !sc.dead && !sc.escaped) ui.sel = sc.id;
@@ -146,10 +146,12 @@
     const b = e.target.closest('[data-bot]');
     if (!b) return;
     const k = b.dataset.bot;
-    if (k === 'pause') { ui.botPaused = !ui.botPaused; render(); if (!ui.botPaused) { if (S.phase === 'hollows') flow(); else botSchedule(); } }
+    if (k === 'pause') { if (NR) return N().update(RP('meta'), { botPaused: !ui.botPaused }); ui.botPaused = !ui.botPaused; render(); if (!ui.botPaused) { if (S.phase === 'hollows') flow(); else botSchedule(); } }
     else if (k === 'slower' || k === 'faster') {
       const i = Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(ui.botSpeed || 'normal') + (k === 'faster' ? 1 : -1)));
-      ui.botSpeed = SPEEDS[i]; render(); botSchedule(); toast('Bot speed: ' + ['Slow', 'Normal', 'Fast', 'Max'][i]);
+      toast('Bot speed: ' + ['Slow', 'Normal', 'Fast', 'Max'][i]);
+      if (NR) return N().update(RP('meta'), { botSpeed: SPEEDS[i] });
+      ui.botSpeed = SPEEDS[i]; render(); botSchedule();
     }
     else if (k === 'take') { S.players.forEach(p => { p.bot = false; }); ui.botPaused = false; clearTimeout(ui.botT); save(); ui.handoff = handoffKey(); render(); flow(); toast('You have the squad.'); }
   }
@@ -1567,6 +1569,7 @@
       { create: createRoom, back: () => { stopLobby(); showTitle(); }, help: showNetHelp, rename: () => askName(showLobby),
         join: v => joinRoom(v, 'player'), watch: v => joinRoom(v, 'spectator') });
     ui.lobbyOff = N().on('lobby', L => {
+      sweepRooms(L);
       const el = $('lobbyList'); if (!el) return;
       const fresh = Object.entries(L || {}).filter(([, r]) => r && NOW() - (r.t || 0) < 20 * 60e3).sort((a, b) => (b[1].t || 0) - (a[1].t || 0));
       el.innerHTML = fresh.length ? fresh.map(([rid, r]) => '<div class="room"><div><b>' + esc(r.name) + '</b>' + (r.lock ? ' <span title="Password">\uD83D\uDD12</span>' : '') +
@@ -1575,19 +1578,36 @@
         : '<p class="hint">No open rooms. Make one below.</p>';
     });
   }
+  // Rooms nobody has had open for ROOM_IDLE are deleted by whoever next opens the lobby (the database rules allow that for idle rooms only).
+  const ROOM_IDLE = 6 * 3600e3;
+  // Something happened in the room (a move, a join, the op starting, setup changes): it isn't idle.
+  function touchAct() {
+    if (!NR || (NR.actT && NOW() - NR.actT < 60e3)) return;
+    NR.actT = NOW();
+    N().set(RP('meta/act'), NOW()).catch(() => {}); N().update('lobby/' + NR.rid, { a: NOW() }).catch(() => {});
+  }
+  function sweepRooms(L) {
+    if (ui.swept && NOW() - ui.swept < 60e3) return;
+    ui.swept = NOW();
+    Object.entries(L || {}).forEach(async ([rid, r]) => {
+      if (!r || (NOW() - (r.t || 0) < ROOM_IDLE && NOW() - (r.a || r.t || 0) < ROOM_IDLE)) return;
+      try { await N().remove('rooms/' + rid); } catch (e) {}
+      try { await N().remove('lobby/' + rid); } catch (e) {}
+    });
+  }
   function stopLobby() { if (ui.lobbyOff) { ui.lobbyOff(); ui.lobbyOff = null; } }
 
   async function createRoom() {
     const name = ($('rmName').value || '').trim().slice(0, 28) || 'Dead Zone', pw = ($('rmPw').value || '').trim();
     const rid = DZ_NET.newId(), uid = DZ_NET.uid;
     const room = {
-      meta: { name, admin: uid, adminName: myName(), pw: pw ? DZ_NET.hashPw(pw, rid) : '', created: NOW(), status: 'setup' },
+      meta: { name, admin: uid, adminName: myName(), pw: pw ? DZ_NET.hashPw(pw, rid) : '', created: NOW(), seen: NOW(), act: NOW(), status: 'setup' },
       members: { [uid]: { name: myName(), role: 'player', c: 0, online: true, t: NOW() } },
       setup: { op: (ui.cfg && ui.cfg.op) || C.ops[0].id, difficulty: 'standard', kit: true, picks: { rosa: true, dex: true, marlowe: true, tomas: true } }
     };
     stopLobby();
     await N().set('rooms/' + rid, room);
-    await N().set('lobby/' + rid, { name, admin: myName(), lock: !!pw, status: 'setup', np: 1, ns: 0, t: NOW() });
+    await N().set('lobby/' + rid, { name, admin: myName(), lock: !!pw, status: 'setup', np: 1, ns: 0, t: NOW(), a: NOW() });
     enterRoom(rid);
   }
 
@@ -1630,6 +1650,7 @@
       if (!NR) return;
       if (!m) { toast('The room was closed.'); return leaveRoom(true); }
       const was = NR.meta; NR.meta = m;
+      ui.botPaused = !!m.botPaused; ui.botSpeed = m.botSpeed || 'normal';
       try { ST().setItem('deadzone.room', JSON.stringify({ rid, name: m.name })); } catch (e) {}
       if (m.status !== 'playing' && NR.gid) { NR.gid = null; stopLog(); }
       if (was && was.paused !== m.paused) toast(m.paused ? 'The admin paused the game.' : 'The game is back on.');
@@ -1644,13 +1665,29 @@
     NR.offs.push(db.on(RP('claims'), c => { if (!NR) return; NR.claims = c || {}; netChanged(); }));
     NR.offs.push(db.on(RP('setup'), s => { if (!NR) return; NR.setup = s; netChanged(); }));
     NR.offs.push(db.on(RP('game'), g => { if (!NR) return; NR.game = g; if (g && g.gid !== NR.gid && NR.meta && NR.meta.status === 'playing') startNetGame(g); else netChanged(); }));
-    NR.beat = setInterval(() => { if (NR) db.update('lobby/' + NR.rid, { t: NOW() }); }, 120e3);
+    // heartbeat: while anyone has the room open, it counts as in use; rooms nobody opens for ROOM_IDLE get cleaned up
+    const beat = () => {
+      if (!NR) return;
+      // open but unplayed for ROOM_IDLE (say a TV left on): close it; warn everyone 15 minutes before
+      const idle = NOW() - ((NR.meta && (NR.meta.act || NR.meta.created)) || NOW());
+      if (idle > ROOM_IDLE) { const rid = NR.rid; db.remove('rooms/' + rid).catch(() => {}); db.remove('lobby/' + rid).catch(() => {}); return; }
+      if (idle > ROOM_IDLE - 15 * 60e3) toast('No moves for a long while: this room closes soon unless someone plays.');
+      db.update('lobby/' + NR.rid, { t: NOW() }).catch(() => {}); db.set(RP('meta/seen'), NOW()).catch(() => {});
+    };
+    beat(); NR.beat = setInterval(beat, 120e3);
+    db.update(RP('members/' + NR.uid), { vis: !document.hidden }).catch(() => {});
+    NR.dog = setInterval(() => {
+      if (!NR || !NR.gid) return;
+      if (NR.botPending && NOW() - NR.botPending > 15e3) NR.botPending = false;   // a bot move that never came back
+      if (!ui.botT && !ui.busy) { if (NR.buf.size) flowNet(); else netBotSchedule(); }
+    }, 3000);
+    setTimeout(touchAct, 1500);
     closeModal(); render();
   }
   function leaveListeners() {
     if (!NR) return;
     NR.offs.forEach(f => { try { f(); } catch (e) {} }); NR.offs = [];
-    stopLog(); clearInterval(NR.beat); clearTimeout(NR.adminT); clearTimeout(ui.botT);
+    stopLog(); clearInterval(NR.beat); clearInterval(NR.dog); clearTimeout(NR.adminT); clearTimeout(ui.botT); ui.botT = null;
   }
   async function leaveRoom(quiet) {
     if (!NR) return showTitle();
@@ -1744,7 +1781,7 @@
       '<button data-m="rules">Rules</button><button data-m="leave">Leave room</button>' + (adm ? '<button data-m="close">Close room</button>' : '') + '</div>';
     const keep = focusKey();
     ui.roomSetupOpen = true;
-    openModal(h, {
+    const H = {
       role: v => N().update(RP('members/' + NR.uid), { role: v }).then(() => { if (v === 'spectator') Object.keys(NR.claims).forEach(k => { if (NR.claims[k] === NR.uid) N().set(RP('claims/' + k), 'bot'); }); }),
       op: v => { const o = resolveOp(v); N().update(RP('setup'), { op: v, opData: C.ops.includes(o) ? null : o }); },
       diff: v => N().update(RP('setup'), { difficulty: v }),
@@ -1758,7 +1795,9 @@
       qr: () => { ui.roomSetupOpen = false; showRoomLink(); },
       leave: () => { ui.roomSetupOpen = false; leaveRoom(); },
       close: () => confirmClose()
-    }, 'wide');
+    };
+    Object.keys(H).forEach(k => { const f = H[k]; H[k] = v => { touchAct(); return f(v); }; });
+    openModal(h, H, 'wide');
     restoreFocus(keep);
   }
 
@@ -1818,6 +1857,7 @@
   function applyEntry(e) {
     const mine = e.by === NR.uid;
     if (mine) { ui.pending = false; if (e.k === 'bot') NR.botPending = false; }
+    if (e.k === 'bot') NR.lastBot = NOW();
     if (e.k === 'undo') {
       const top = undo[undo.length - 1];
       if (top && top.by === e.by) { S = JSON.parse(undo.pop().st); hideCombat(); ui.rollId = S.lastRoll && S.lastRoll.id; }
@@ -1826,8 +1866,9 @@
     const before = JSON.stringify(S);
     let err;
     if (e.k === 'bot') {
+      const L0 = S.log.length;
       err = DZ_BOT.step(S, { action: e.a, choice: !!e.choice, sid: e.sid });
-      if (!err && e.why) { S.log.push({ r: S.round, m: '\u25B8 ' + e.why, k: 'bot' }); ui.botWhy = e.why; }
+      if (!err && e.why) { S.log.splice(L0, 0, { r: S.round, m: '\u25B8 ' + e.why, k: 'bot' }); ui.botWhy = e.why; }
     } else err = D.apply(S, e.a);
     if (err) return;   // refused here means refused everywhere: the state didn't change
     recordUndo(e.k === 'bot' && e.choice ? null : e.a, before, 0, e.by);
@@ -1883,30 +1924,39 @@
     for (let n = Math.max(NR.hi, NR.next), tries = 0; tries < 40; n++, tries++) {
       if (!NR || NR.gid !== gid) return;
       const ok = await N().transaction(RP('logs/' + gid + '/' + DZ_NET.logKey(n)), cur => (cur == null ? e : undefined));
-      if (ok) return;
+      if (ok) { touchAct(); return; }
     }
     ui.pending = false; NR.botPending = false; toast('Couldn\u2019t send that move. Try again.');
   }
 
-  // The admin's device plays the bots' scavengers (everyone else just sees their moves arrive).
+  // One device plays the bots' scavengers and everyone else sees the moves arrive. That's the admin while their screen is on;
+  // browsers slow or freeze hidden tabs, so if the admin's screen sleeps, the longest-present awake device takes over.
+  function botDriver() {
+    const M = NR.members || {}, awake = u => M[u] && M[u].online && M[u].vis !== false;
+    if (NR.meta && awake(NR.meta.admin)) return NR.meta.admin;
+    const e = Object.entries(M).filter(([u]) => awake(u)).sort((a, b) => (a[1].t || 0) - (b[1].t || 0))[0];
+    return e ? e[0] : NR.meta && NR.meta.admin;
+  }
+  const isDriver = () => !!(NR && NR.meta && botDriver() === NR.uid && !document.hidden);
   function netBotSchedule() {
-    clearTimeout(ui.botT);
-    if (!NR || !NR.gid || !netIsAdmin() || ui.botPaused || NR.botPending || ui.busy || (NR.meta && NR.meta.paused)) return;
+    clearTimeout(ui.botT); ui.botT = null;
+    if (!NR || !NR.gid || !isDriver() || ui.botPaused || NR.botPending || ui.busy || (NR.meta && NR.meta.paused)) return;
     if (S.phase !== 'players' || NR.buf.size) return;
     const q = S.queue[0];
     if (q ? claimOf(D.getScav(S, q.sid) || {}) !== 'bot' : !S.scav.some(x => claimOf(x) === 'bot' && D.canControl(S, x))) return;
     ui.botT = setTimeout(netBotTick, BOT_SPEED[ui.botSpeed || 'normal']);
   }
   function netBotTick() {
-    if (!NR || !NR.gid || !netIsAdmin() || ui.busy || NR.botPending || S.phase !== 'players' || NR.buf.size) return;
+    ui.botT = null;
+    if (!NR || !NR.gid || !isDriver() || ui.busy || NR.botPending || S.phase !== 'players' || NR.buf.size) return;
     const t = JSON.parse(JSON.stringify(S));
-    t.scav.forEach(x => { x.botSteps = NR.bsteps[x.id] || 0; });
+    t.scav.forEach(x => { if (!x.acted || x.done) NR.bsteps[x.id] = 0; x.botSteps = NR.bsteps[x.id] || 0; });   // count starts fresh each activation
     const mv = DZ_BOT.next(t, x => claimOf(x) === 'bot');
     t.scav.forEach(x => { NR.bsteps[x.id] = x.botSteps || 0; });
     if (!mv || mv.hollows) return;
     if (mv.choice && claimOf(D.getScav(S, mv.sid) || {}) !== 'bot') return;
     const sc = D.getScav(S, mv.sid);
-    NR.botPending = true;
+    NR.botPending = NOW();
     netPost({ k: 'bot', a: mv.action, choice: !!mv.choice, sid: mv.sid, why: mv.choice ? mv.why : (sc ? sc.name + ' ' : '') + mv.why, by: NR.uid });
   }
 
@@ -2085,6 +2135,12 @@
       done: () => { closeModal(); netChanged(); }
     });
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!NR) return;
+    N().update(RP('members/' + NR.uid), { vis: !document.hidden }).catch(() => {});
+    if (!document.hidden && NR.gid) { if (NR.game && NR.buf.size) flowNet(); else netBotSchedule(); }
+  });
 
   /* --- TV remotes and keyboards: arrow keys move between buttons, Enter presses --- */
   document.addEventListener('keydown', e => {

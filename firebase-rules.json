@@ -3,16 +3,22 @@
     "lobby": {
       ".read": "auth != null",
       "$rid": {
-        ".write": "auth != null && (!data.exists() || root.child('rooms').child($rid).child('members').child(auth.uid).exists())"
+        ".write": "auth != null && (!data.exists() || root.child('rooms').child($rid).child('members').child(auth.uid).exists() || (!newData.exists() && (data.child('t').val() < now - 21600000 || data.child('a').val() < now - 21600000)))"
       }
     },
     "rooms": {
       "$rid": {
         ".read": "auth != null",
-        ".write": "auth != null && (!data.exists() || data.child('meta').child('admin').val() === auth.uid)",
+        ".write": "auth != null && (!data.exists() || data.child('meta').child('admin').val() === auth.uid || (!newData.exists() && (!data.child('meta').child('seen').exists() || data.child('meta').child('seen').val() < now - 21600000 || data.child('meta').child('act').val() < now - 21600000 || (!data.child('meta').child('act').exists() && data.child('meta').child('created').val() < now - 21600000))))",
         "meta": {
           "admin": {
             ".write": "auth != null && root.child('rooms').child($rid).child('members').child(auth.uid).exists() && root.child('rooms').child($rid).child('members').child(data.val()).child('online').val() !== true"
+          },
+          "act": {
+            ".write": "auth != null && root.child('rooms').child($rid).child('members').child(auth.uid).exists() && newData.isNumber() && newData.val() <= now + 60000"
+          },
+          "seen": {
+            ".write": "auth != null && root.child('rooms').child($rid).child('members').child(auth.uid).exists() && newData.isNumber() && newData.val() <= now + 60000"
           }
         },
         "members": {
